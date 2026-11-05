@@ -19,3 +19,6 @@ int	addinifile(char*);
 void	addini(char*);
 void	printconfig(char*);
 void	setinienv();
+#ifdef NINEVX_HVF
+void inifatal(char*) __attribute__((noreturn));
+#endif

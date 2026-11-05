@@ -8,13 +8,37 @@
 
 #include	"conf.h"
 
+#ifndef NINEVX_HVF
 #include	"netif.h"
 #include	"etherif.h"
 #include 	"vether.h"
+#endif
 
 char	filebuf[BOOTARGSLEN];
 char	*configfile = "";
 
+#ifdef NINEVX_HVF
+void
+inifatal(char *message)
+{
+	fprintf(stderr, "9vx configuration: %s\n", message);
+	exit(2);
+}
+
+static int
+inimemsize(char *value)
+{
+	char *end;
+	long size;
+
+	size = strtol(value, &end, 10);
+	if(*end || size < 32 || size > 1024)
+		inifatal("memsize must be 32..1024 MiB");
+	return size;
+}
+#endif
+
+#ifndef NINEVX_HVF
 static void
 addether(char *name, char *value)
 {
@@ -62,6 +86,7 @@ addether(char *name, char *value)
 	}
 	nve++;
 }
+#endif
 
 void
 setinioptions()
@@ -82,11 +107,19 @@ setinioptions()
 		if(strcmp(name, "cpulimit") == 0)
 			cpulimit = atoi(value);
 		else if(strcmp(name, "memsize") == 0)
+#ifdef NINEVX_HVF
+			memsize = inimemsize(value);
+#else
 			memsize = atoi(value);
+#endif
 		else if(strcmp(name, "canopenpath") == 0)
 			canopen = value;
 		else if(strncmp(name, "ether", 5) == 0)
+#ifdef NINEVX_HVF
+			inifatal("ether devices are not supported by hosted HVF networking");
+#else
 			addether(name, value);
+#endif
 		else if(strcmp(name, "initarg") == 0)
 			initarg = value;
 		else if(strcmp(name, "localroot") == 0)
@@ -105,10 +138,18 @@ getconf(char *name)
 	char *field, *eq;
 
 	n = strlen(name);
+#ifdef NINEVX_HVF
+	/* Match setinienv: later files and command-line fields override earlier ones. */
+	for(i = MAXCONF-1; i >= 0; i--){
+		field = inifield[i];
+		if(field == nil)
+			continue;
+#else
 	for(i = 0; i < MAXCONF; i++){
 		field = inifield[i];
 		if(field == nil)
 			break;
+#endif
 		eq = strchr(field, '=');
 		if(eq == nil)
 			continue;
@@ -179,6 +220,14 @@ addini(char *buf)
 	}
 	*p++ = 0;
 
+#ifdef NINEVX_HVF
+	int count = 0;
+	for(p = buf; *p; p++)
+		if(*p == '\n') count++;
+	if(p > buf && p[-1] != '\n') count++;
+	if(count > MAXCONF-n)
+		inifatal("too many ini fields (maximum 100)");
+#endif
 	n += gettokens(buf, &inifield[n], MAXCONF-n, "\n");
 	setinioptions();
 }
@@ -186,6 +235,24 @@ addini(char *buf)
 int
 addinifile(char *file)
 {
+#ifdef NINEVX_HVF
+	/* Keep each parsed buffer alive: inifield points into it. */
+	char *buf = malloc(BOOTARGSLEN+1);
+	if(buf == nil)
+		inifatal("out of memory reading ini file");
+	int fd = strcmp(file, "-") == 0 ? dup(0) : open(file, OREAD);
+	int used = 0, n;
+	if(fd < 0){ free(buf); return -1; }
+	while((n = read(fd, buf+used, BOOTARGSLEN-used)) > 0)
+		used += n;
+	char extra;
+	int overflow = used == BOOTARGSLEN && read(fd, &extra, 1) != 0;
+	close(fd);
+	if(n < 0 || overflow){ free(buf); return -1; }
+	buf[used] = 0;
+	addini(buf);
+	return used;
+#else
 	static char *fb = filebuf;
 	char *buf;
 	int n, fd;
@@ -207,6 +274,7 @@ addinifile(char *file)
 	addini(fb);
 	fb = buf;
 	return n;
+#endif
 }
 
 char*
@@ -233,7 +301,11 @@ quoted(char *in) {
 	for(i = 0; i < strlen(in); i++)
 		if(in[i] == '\'')
 			n++;
+#ifdef NINEVX_HVF
+	out = malloc(strlen(in) + n + 3);	/* two quotes and the NUL */
+#else
 	out = malloc(strlen(in) + n + 2);
+#endif
 	p = out;
 	if(*in != '\'')
 	*p++ = '\'';
@@ -262,15 +334,27 @@ setinienv()
 			continue;
 		*value++ = 0;
 		ksetenv(name, value, 0);
+#ifdef NINEVX_HVF
+		value[-1] = '=';	/* getconf and #c/config still read inifield */
+#endif
 	}
 	if(initarg){
 		if(*initarg != '\'')
 			initarg = quoted(initarg);
+#ifdef NINEVX_HVF
+		value = smprint("/arm64/init -t %s", initarg);
+#else
 		value = smprint("/386/init -t %s", initarg);
+#endif
 		ksetenv("init", value, 0);
 	}
 	if(localroot){
+#ifdef NINEVX_HVF
+		value = getconf("nobootprompt");
+		if(value == nil) value = "local!#Z"; /* #Z selects the configured host root. */
+#else
 		value = smprint("local!#Z%s", fullpath(localroot));
+#endif
 		ksetenv("nobootprompt", value, 0);
 	}
 	ksetenv("user", username, 0);
