@@ -27,6 +27,7 @@ struct UiEvent
 extern int	uienabled;
 
 int	uimain(int, char**, int (*)(int, char**));
+int	uibundlemain(int (*)(int, char**));
 int	uieventfd(void);
 int	uievent(UiEvent*);
 void	uishutdownerror(const char*);

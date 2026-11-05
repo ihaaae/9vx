@@ -534,6 +534,11 @@ kernelmain(int argc, char **argv)
 int
 main(int argc, char **argv)
 {
+	int bundled;
+
+	bundled = uibundlemain(kernelmain);
+	if(bundled >= 0)
+		return bundled;
 	if(argc > 1 && !strcmp(argv[1], "--gui"))
 		return uimain(argc-1, argv+1, kernelmain);
 	return kernelmain(argc, argv);

@@ -13,6 +13,7 @@ GOBJS = $(addprefix $(KBUILD)/libdraw/,$(addsuffix .o,$(DRAW))) $(addprefix $(KB
 KHEADERS = $(wildcard $(VX)/9vx/a/*.h) $(VX)/9vx/u.h $(VX)/9vx/unix.h $(VX)/9vx/hvf/kernel.h $(VX)/9vx/hvf/hostio.h $(VX)/9vx/screen.h
 VXOBJS = $(KBUILD)/vxarm.o $(KBUILD)/vxarm-bridge.o
 RUN = $(VX)/9vx/hvf/main.c
+GOBJS += $(KBUILD)/app.o
 
 .PHONY: all clean
 all: probe run
@@ -63,6 +64,9 @@ $(KBUILD)/%.o: $(VX)/9vx/%.c $(KHEADERS) $(VX)/9vx/hvf/ui.h
 $(KBUILD)/ui.o: $(VX)/9vx/hvf/ui.m $(VX)/9vx/hvf/ui.h
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
 
+$(KBUILD)/app.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
+	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
+
 $(KBUILD)/label.o: $(VX)/9vx/hvf/label.S | $(KBUILD)
 	$(CC) -c $< -o $@
 
@@ -80,6 +84,10 @@ syscallcheck.arm64: hello.arm64
 
 boot.arm64: hello.arm64
 	test -s $@ || sh build-guest.sh
+
+.PHONY: app
+app: run boot.arm64
+	sh package-app.sh
 
 clean:
 	rm -f probe run run-ui-test
