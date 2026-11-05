@@ -45,3 +45,20 @@ d
 /addclock0link/a
 #endif
 .
+1
+/setregisters(/i
+#ifdef NINEVX_HVF
+		if(p->state != Stopped)
+			error(Ebadctl);
+		if(n == 0)
+			break;
+#endif
+.
+/memmove((uchar\*)\&p->fpsave+offset/i
+#ifdef NINEVX_HVF
+		if(p->state != Stopped || p->dbgreg == nil)
+			error(Ebadctl);
+		if(n == 0)
+			break;
+#endif
+.

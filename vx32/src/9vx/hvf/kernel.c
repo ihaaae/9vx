@@ -215,19 +215,44 @@ setkernur(Ureg *ur, Proc *p)
 void
 setregisters(Ureg *ur, char *dst, char *src, int n)
 {
-	USED(ur);
-	USED(dst);
-	USED(src);
-	USED(n);
-	error(Enoreg);
+	Ureg next;
+
+	next = *ur;
+	memmove((char*)&next + (dst-(char*)ur), src, n);
+	if(next.pc >= UserSize || (next.pc & 3) || next.sp >= UserSize || (next.sp & 15))
+		error(Ebadarg);
+	/* Debuggers may change condition flags, never EL or interrupt masks. */
+	next.psr = (ur->psr & ~0xf0000000ULL) | (next.psr & 0xf0000000ULL);
+	next.type = ur->type;
+	*ur = next;
 }
 
 void
 ninevxdebug(vxarmcpu *cpu)
 {
-	USED(cpu);
+	Ureg ur;
+
+	_Static_assert(sizeof(Ureg) == 35*8, "9front ARM64 Ureg");
+	_Static_assert(sizeof(FPsave) == 32*16+8, "9front ARM64 FPsave");
+	memmove(ur.r, cpu->reg, sizeof ur.r);
+	ur.sp = cpu->sp;
+	ur.pc = cpu->pc;
+	ur.psr = cpu->psr;
+	ur.type = cpu->traperr;
+	memmove(up->fpsave.regs, cpu->simd, sizeof cpu->simd);
+	up->fpsave.control = cpu->fpcr;
+	up->fpsave.status = cpu->fpsr;
+	up->dbgreg = &ur;
 	if(up->procctl)
 		procctl(up);
+	memmove(cpu->reg, ur.r, sizeof ur.r);
+	cpu->sp = ur.sp;
+	cpu->pc = ur.pc;
+	cpu->psr = ur.psr;
+	memmove(cpu->simd, up->fpsave.regs, sizeof cpu->simd);
+	cpu->fpcr = up->fpsave.control;
+	cpu->fpsr = up->fpsave.status;
+	up->dbgreg = nil;
 }
 
 /*

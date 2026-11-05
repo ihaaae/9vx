@@ -1026,6 +1026,12 @@ procwrite(Chan *c, void *va, long n, vlong off)
 			n = sizeof(Ureg) - offset;
 		if(p->dbgreg == 0)
 			error(Enoreg);
+#ifdef NINEVX_HVF
+		if(p->state != Stopped)
+			error(Ebadctl);
+		if(n == 0)
+			break;
+#endif
 		setregisters(p->dbgreg, (char*)(p->dbgreg)+offset, va, n);
 		break;
 
@@ -1034,6 +1040,12 @@ procwrite(Chan *c, void *va, long n, vlong off)
 			n = 0;
 		else if(offset+n > sizeof(FPsave))
 			n = sizeof(FPsave) - offset;
+#ifdef NINEVX_HVF
+		if(p->state != Stopped || p->dbgreg == nil)
+			error(Ebadctl);
+		if(n == 0)
+			break;
+#endif
 		memmove((uchar*)&p->fpsave+offset, va, n);
 		break;
 
