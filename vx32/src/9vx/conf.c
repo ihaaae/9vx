@@ -351,7 +351,8 @@ setinienv()
 	if(localroot){
 #ifdef NINEVX_HVF
 		value = getconf("nobootprompt");
-		if(value == nil) value = "local!#Z"; /* #Z selects the configured host root. */
+		if(value == nil)
+			value = smprint("local!#Z%s", localroot);
 #else
 		value = smprint("local!#Z%s", fullpath(localroot));
 #endif

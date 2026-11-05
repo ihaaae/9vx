@@ -10,7 +10,6 @@ bind /$cputype/bin /bin
 bind $rootdir/rc /rc
 bind $rootdir/mnt /mnt
 bind -a /rc/bin /bin
-bind #Z/boot /boot
 bind -a #S /dev
 bind -a #I /net
 bind -qa #i /dev

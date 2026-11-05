@@ -111,18 +111,17 @@ gets a copy of `/usr/glenda`, which holds the default profile and plumbing.
 A disk root such as HJFS has its own user table: add the user there
 (`echo newuser luke >>/srv/hjfs.cmd`) or boot it with `-u glenda`.
 
-The guest sees only its root directory, so macOS files appear inside it in
-one of two ways. From macOS, open the root in Finder (for the app,
-`~/Library/Application Support/9vx ARM64/root`). To reach other macOS
-directories from Plan 9, link them into the root while 9vx is stopped:
+As in the original 9vx, `#Z` is the macOS root directory and the Plan 9
+root is `#Z` followed by its macOS path (for the app,
+`~/Library/Application Support/9vx ARM64/root`). Bind any other macOS
+directory into the namespace, for example in `/usr/$user/lib/namespace`:
 
-```sh
-ln -s ~ ~/Library/Application\ Support/9vx\ ARM64/root/mnt/mac
+```rc
+bind '#Z/Users/luke/Documents/Notes' /usr/luke/Notes
 ```
 
-Plan 9 then reads and writes them as `/mnt/mac/...`. The POSIX device
-follows host symlinks, so guest programs get the same access as your macOS
-account; link only directories you want the guest to use.
+The mount point must exist. Guest programs get the same access to `#Z` as
+your macOS account, as in the original 9vx.
 Closing the native window ends the guest session and reclaims its processes.
 The Cocoa main thread never enters the kernel: copied events go to the kernel
 owner, and immutable pixel snapshots return to Cocoa.
@@ -154,7 +153,7 @@ attached; host physical disks are never automatically probed or formatted.
 The loop device retains its opened backing channel across namespace changes.
 
 Already-populated filesystem images can supply the root through stock ARM64
-filesystem servers (paths below are guest device paths within the chosen root):
+filesystem servers (`#Z` paths are macOS paths):
 
 ```sh
 ./run --root rootfs --boot -m hjfs -d '#Z/tmp/system.img'
@@ -162,8 +161,9 @@ filesystem servers (paths below are guest device paths within the chosen root):
 ```
 
 HJFS attaches read/write; ISO attaches read-only through `9660srv`. Images
-must contain `/arm64/init`, binaries, namespace and startup files. The host
-staging directory still supplies `/boot/boot` and the filesystem servers;
+must contain `/arm64/init`, binaries, namespace and startup files. As in the
+original 9vx, `/boot` is the kernel's `#//boot`; its files (`/boot/boot` and
+the filesystem servers) are read at startup from the root's `boot` directory;
 this is not a standalone firmware-bootable disk. Historical 386 `bzfs`, kfs,
 fossil and venti boot payloads have not been ported or validated here.
 
@@ -722,8 +722,8 @@ The executable links only Hypervisor.framework and libSystem, not QEMU/vx32.
 
 ## Stage 5: root namespace, rfork/exec, and stock rc
 
-The native supervisor attaches the original POSIX filesystem device `#Z`
-at `/`, backed by `--root` (default `rootfs`). It binds the original environment
+The native supervisor mounts `#Z` followed by the `--root` path (default
+`rootfs`) on `#/`, so `..` at `/` stays there. It binds the original environment
 device `#e` at `/env` with MCREATE and the descriptor device `#d` at `/fd`.
 Each initial process gets stdin/stdout/stderr channels and a copied namespace
 and environment. The supplied rc and commands are unchanged ARM64 binaries.

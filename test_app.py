@@ -141,16 +141,16 @@ class DesktopTest(unittest.TestCase):
                                 capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         ini = self.data / "plan9.ini"
-        ini.write_text("user=glenda\nbootmethod=hjfs\nbootdisk=#Z/tmp/boot.img\n"
+        ini.write_text(f"user=glenda\nbootmethod=hjfs\nbootdisk=#Z{image}\n"
                        "initarg=echo last-write-7381 >/tmp/persist; "
-                       "echo ready >'#Z/tmp/ready'; sleep 1000\n")
+                       f"echo ready >'#Z{self.root}/tmp/ready'; sleep 1000\n")
         self.launch()
         wait_for(lambda: (self.root / "tmp/ready").exists())
         self.finish()
         trace = self.log.read_text()
         self.assertLess(trace.index("hjfs: ending"), trace.index("guest shutdown acknowledged"))
-        ini.write_text("user=glenda\nbootmethod=hjfs\nbootdisk=#Z/tmp/boot.img\n"
-                       "initarg=cat /tmp/persist >'#Z/tmp/readback'; sleep 1000\n")
+        ini.write_text(f"user=glenda\nbootmethod=hjfs\nbootdisk=#Z{image}\n"
+                       f"initarg=cat /tmp/persist >'#Z{self.root}/tmp/readback'; sleep 1000\n")
         self.launch()
         wait_for(lambda: (self.root / "tmp/readback").exists() and
                  (self.root / "tmp/readback").read_text() == "last-write-7381\n")

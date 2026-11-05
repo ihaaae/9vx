@@ -393,7 +393,8 @@ class RcTest(unittest.TestCase):
         writable.write_bytes(image)
         result = subprocess.run(
             [str(HERE / "run"), "-r", str(self.root),
-             "sdloop0=ro '#Z/tmp/read only.img'", "sdloop1=rw '#Z/tmp/write.img'",
+             f"sdloop0=ro '#Z{self.root}/tmp/read only.img'",
+             f"sdloop1=rw '#Z{self.root}/tmp/write.img'",
              str(self.root / "bin/rc"), "-c",
              "cat /dev/sd00/data; echo ok >/dev/sd10/data; "
              "rc -c 'echo bad >/dev/sd00/data'; echo done"],
@@ -452,11 +453,11 @@ class RcTest(unittest.TestCase):
         ]):
             ini = self.root.parent / "disk.ini"
             ini.write_text(f"localroot={self.root}\nuser=glenda\nbootmethod=hjfs\n"
-                           "sdloop0=rw '#Z/tmp/boot.img'\nbootdisk=#S/sd00/data\n"
+                           f"sdloop0=rw '#Z{image}'\nbootdisk=#S/sd00/data\n"
                            f"initarg={command}\n")
             options = (["-f", str(ini)] if attempt == 0 else
                        ["--root", str(self.root), "-u", "glenda", "--boot", "-m", "hjfs",
-                        "-d", "#Z/tmp/boot.img", "-i", command])
+                        "-d", f"#Z{image}", "-i", command])
             result = subprocess.run(
                 [str(HERE / "run"), *options],
                 capture_output=True, timeout=20, cwd=HERE)
@@ -482,7 +483,7 @@ class RcTest(unittest.TestCase):
         before = image.read_bytes()
         result = subprocess.run(
             [str(HERE / "run"), "--root", str(self.root),
-             "nobootprompt=iso!#Z/tmp/boot.iso", "--boot", "-i",
+             f"nobootprompt=iso!#Z{image}", "--boot", "-i",
              "cat /tmp/probe; rc -c 'echo forbidden >/tmp/probe'; cat /tmp/probe; /boot/boot -h"],
             capture_output=True, timeout=20, cwd=HERE)
         self.assertEqual(result.returncode, 0, result.stderr)

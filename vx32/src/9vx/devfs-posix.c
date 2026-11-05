@@ -38,9 +38,6 @@ enum
 };
 
 extern char *canopen;
-#ifdef NINEVX_HVF
-extern char *hvfroot;
-#endif
 extern Path *addelem(Path*, char*, Chan*);
 static char *uidtoname(int);
 static char *gidtoname(int);
@@ -133,7 +130,7 @@ fsattach(char *spec)
 #ifdef NINEVX_HVF
 	/* Attach is not a kprocdev callback. Keep its host stat isolated. */
 	struct stat *sp = &st;
-	if(HOSTIO(stat(hvfroot, sp)) < 0)
+	if(HOSTIO(stat("/", sp)) < 0)
 #else
 	if(stat("/", &st) < 0)
 #endif
@@ -191,18 +188,10 @@ fspath(Chan *c, char *suffix)
 	ufd = c->aux;
 	s = ufd->path->s;
 	len = strlen(s)+1;
-#ifdef NINEVX_HVF
-	len += strlen(hvfroot);
-#endif
 	if(suffix)
 		len += 1+strlen(suffix);
 	t = smalloc(len);
-#ifdef NINEVX_HVF
-	strcpy(t, hvfroot);
-	strcat(t, s);
-#else
 	strcpy(t, s);
-#endif
 	if(suffix){
 		if(s[strlen(s)-1] != '/')
 			strcat(t, "/");

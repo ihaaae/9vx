@@ -1611,10 +1611,16 @@ supervisor(void)
 	up->egrp->ref.ref = 1;
 	up->rgrp = newrgrp();
 	chandevinit();
-	up->slash = namec(bootmode ? "#/" : "#Z", Atodir, 0, 0);
+	up->slash = namec("#/", Atodir, 0, 0);
 	pathclose(up->slash->path);
 	up->slash->path = newpath("/");
 	up->dot = cclone(up->slash);
+	if(!bootmode){
+		/* Mounted, not attached, so .. at the root stays there. */
+		home = smprint("#Z%s", hvfroot);
+		bindmount(0, -1, -1, home, "/", MREPL|MCREATE, nil);
+		free(home);
+	}
 	bindmount(0, -1, -1, "#e", "/env", MREPL|MCREATE, nil);
 	bindmount(0, -1, -1, "#d", "/fd", MREPL, nil);
 	bindmount(0, -1, -1, "#c", "/dev", MBEFORE, nil);
@@ -1633,8 +1639,6 @@ supervisor(void)
 		loopdev(words[1], strcmp(words[0], "ro") == 0 ? OREAD : ORDWR);
 		free(copy);
 	}
-	if(bootmode)
-		bindmount(0, -1, -1, "#Z/boot", "/boot", MREPL, nil);
 	if(uienabled){
 		screeninit();
 		if(!bootmode){
@@ -1729,6 +1733,42 @@ mkhome(void)
 	free(template);
 }
 
+/*
+ * As in the original 9vx, the boot programs are #//boot files.
+ * They are read from the root's boot directory, not linked in.
+ */
+static void
+loadboot(void)
+{
+	char *dir, *path;
+	uchar *data;
+	DIR *d;
+	struct dirent *de;
+	struct stat st;
+	int fd;
+
+	dir = smprint("%s/boot", hvfroot);
+	d = opendir(dir);
+	if(d == nil)
+		panic("boot directory %s: %s", dir, strerror(errno));
+	while((de = readdir(d)) != nil){
+		if(de->d_name[0] == '.')
+			continue;
+		path = smprint("%s/%s", dir, de->d_name);
+		fd = open(path, O_RDONLY);
+		if(fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode))
+			panic("boot file %s", path);
+		data = smalloc(st.st_size);
+		if(read(fd, data, st.st_size) != st.st_size)
+			panic("boot file %s: short read", path);
+		close(fd);
+		addbootfile(strdup(de->d_name), data, st.st_size);
+		free(path);
+	}
+	closedir(d);
+	free(dir);
+}
+
 int
 ninevxoptions(int argc, char **argv, const char **root)
 {
@@ -1821,7 +1861,10 @@ ninevxboot(NinevxJob *list, unsigned count,
 	hvfroot = realpath(root, nil);
 	if(hvfroot == nil)
 		panic("rootfs: %s", strerror(errno));
+	localroot = hvfroot;
 	mkhome();
+	if(startup)
+		loadboot();
 	quotefmtinstall();
 	if(pipe(hostpipe))
 		panic("host I/O pipe");
