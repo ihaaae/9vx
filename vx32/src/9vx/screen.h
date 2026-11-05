@@ -75,3 +75,7 @@ void	setmouse(Point);
 void	terminit(int);
 void	termredraw(void);
 void	termreplacescreenimage(Memimage*);
+#ifdef NINEVX_HVF
+int	drawreplacescreenimage(Memimage*);
+Memimage *hvfattachscreen(void);
+#endif

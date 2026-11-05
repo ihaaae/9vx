@@ -943,6 +943,12 @@ makescreenimage(void)
 	Memimage *i;
 	Rectangle r;
 
+#ifdef NINEVX_HVF
+	i = hvfattachscreen();
+	if(i == nil)
+		return nil;
+	sdraw.softscreen = 1;
+#else
 	md = malloc(sizeof *md);
 	if(md == nil)
 		return nil;
@@ -961,6 +967,7 @@ makescreenimage(void)
 	}
 	i->width = width;
 	i->clipr = r;
+#endif
 
 	di = allocdimage(i);
 	if(di == nil){
@@ -2228,14 +2235,22 @@ drawflushr(Rectangle r)
 	drawqunlock();
 }
 
+#ifdef NINEVX_HVF
+int	/* 1 replaced, 0 no /dev/draw yet (caller keeps m), -1 failed */
+#else
 void
+#endif
 drawreplacescreenimage(Memimage *m)
 {
 	int i;
 	DImage *di;
 
 	if(screendimage == nil)
+#ifdef NINEVX_HVF
+		return 0;
+#else
 		return;
+#endif
 
 	/*
 	 * Replace the screen image because the screen
@@ -2248,7 +2263,11 @@ drawreplacescreenimage(Memimage *m)
 		print("no memory to replace screen image\n");
 		freememimage(m);
 		drawqunlock();
+#ifdef NINEVX_HVF
+		return -1;
+#else
 		return;
+#endif
 	}
 	
 	/* Replace old screen image in global name lookup. */
@@ -2283,4 +2302,7 @@ drawreplacescreenimage(Memimage *m)
 
 	drawqunlock();
 	mouseresize();
+#ifdef NINEVX_HVF
+	return 1;
+#endif
 }

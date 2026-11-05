@@ -1,0 +1,682 @@
+/*
+ * Cocoa window for the HVF kernel.
+ *
+ * AppKit owns the main thread; the kernel runs on its own
+ * thread.  Only copied pixels and events cross between them,
+ * under one mutex.  Events travel through a queue, and a byte
+ * on eventpipe wakes the kernel's poller.  A 60 Hz timer on
+ * the main thread picks up new frames, cursors, warps and
+ * snarf changes.
+ */
+
+#import <Cocoa/Cocoa.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include "ui.h"
+
+typedef struct Eventnode Eventnode;
+struct Eventnode
+{
+	UiEvent	event;
+	Eventnode	*next;
+};
+
+typedef struct Start Start;
+struct Start
+{
+	int	argc;
+	char	**argv;
+	int	(*fn)(int, char**);
+};
+
+int uienabled;
+
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static int eventpipe[2];
+static int finished;
+static int result;
+static Eventnode *head;
+static Eventnode **tail = &head;
+static NSData *pixels;
+static int width;
+static int height;
+static int stride;
+static int dirty;
+static NSString *snarf = @"";
+static NSString *shutdownerror;
+static int snarfwrite;
+static int cursordirty;
+static int cursorx;
+static int cursory;
+static int warpx;
+static int warpy;
+static int warpdirty;
+static unsigned char cursorpixels[16*16*4];
+#ifdef NINEVX_UI_TEST
+static int injecting;
+#endif
+
+static void
+enqueue(UiEvent e)
+{
+	Eventnode *n;
+
+	n = calloc(1, sizeof *n);
+	if(n == NULL)
+		abort();	/* AppKit thread: no kernel error() to raise */
+	n->event = e;
+	pthread_mutex_lock(&mutex);
+	*tail = n;
+	tail = &n->next;
+	pthread_mutex_unlock(&mutex);
+	(void)write(eventpipe[1], "e", 1);
+}
+
+int
+uieventfd(void)
+{
+	return eventpipe[0];
+}
+
+int
+uievent(UiEvent *e)
+{
+	char b[256];
+	Eventnode *n;
+
+	(void)read(eventpipe[0], b, sizeof b);
+	pthread_mutex_lock(&mutex);
+	n = head;
+	if(n){
+		*e = n->event;
+		head = n->next;
+		if(head == NULL)
+			tail = &head;
+	}
+	pthread_mutex_unlock(&mutex);
+	free(n);
+	return n != NULL;
+}
+
+void
+uipresent(const void *p, int w, int h, int s)
+{
+	NSData *copy;
+
+	@autoreleasepool {
+		copy = [[NSData alloc] initWithBytes:p length:s*h];
+		pthread_mutex_lock(&mutex);
+		pixels = copy;
+		width = w;
+		height = h;
+		stride = s;
+		dirty = 1;
+		pthread_mutex_unlock(&mutex);
+	}
+}
+
+void
+uicursor(const unsigned char *clr, const unsigned char *set, int x, int y)
+{
+	int i, bit, black, opaque;
+
+	pthread_mutex_lock(&mutex);
+	for(i = 0; i < 256; i++){
+		bit = 128 >> (i%8);
+		black = set[i/8]&bit;
+		opaque = (set[i/8]|clr[i/8])&bit;
+		memset(cursorpixels+i*4, black ? 0 : 255, 3);
+		cursorpixels[i*4+3] = opaque ? 255 : 0;
+	}
+	cursorx = x;
+	cursory = y;
+	cursordirty = 1;
+	pthread_mutex_unlock(&mutex);
+}
+
+void
+uiwarp(int x, int y)
+{
+	pthread_mutex_lock(&mutex);
+	warpx = x;
+	warpy = y;
+	warpdirty = 1;
+	pthread_mutex_unlock(&mutex);
+}
+
+char*
+uisnarf(void)
+{
+	char *s;
+
+	pthread_mutex_lock(&mutex);
+	s = strdup(snarf.UTF8String ?: "");
+	pthread_mutex_unlock(&mutex);
+	return s;
+}
+
+void
+uiputsnarf(const char *s)
+{
+	@autoreleasepool {
+		pthread_mutex_lock(&mutex);
+		snarf = [[NSString alloc] initWithUTF8String:s] ?: @"";
+		snarfwrite = 1;
+		pthread_mutex_unlock(&mutex);
+	}
+}
+
+void
+uishutdownerror(const char *message)
+{
+	@autoreleasepool {
+		pthread_mutex_lock(&mutex);
+		shutdownerror = [NSString stringWithUTF8String:message] ?: @"Unknown error";
+		pthread_mutex_unlock(&mutex);
+	}
+}
+
+/*
+ * Mac function keys to Plan 9 runes (keyboard.h).
+ */
+static uint32_t
+keyrune(uint32_t r)
+{
+	switch(r){
+	case NSUpArrowFunctionKey:
+		return 0xf00e;
+	case NSDownArrowFunctionKey:
+		return 0xf800;
+	case NSLeftArrowFunctionKey:
+		return 0xf011;
+	case NSRightArrowFunctionKey:
+		return 0xf012;
+	case NSHomeFunctionKey:
+		return 0xf00d;
+	case NSEndFunctionKey:
+		return 0xf018;
+	case NSPageUpFunctionKey:
+		return 0xf00f;
+	case NSPageDownFunctionKey:
+		return 0xf013;
+	case 0x7f:
+		return 8;
+	case '\r':
+		return '\n';
+	}
+	return r;
+}
+
+@interface NineView : NSView <NSWindowDelegate, NSApplicationDelegate>
+@property CGImageRef guestImage;
+@property NSCursor *guestCursor;
+@property int buttons;
+@property BOOL shuttingDown;
+@property BOOL confirmingClose;
+@property NSAlert *closeAlert;
+@end
+
+@implementation NineView
+
+- (BOOL)isFlipped
+{
+	return YES;
+}
+
+- (BOOL)acceptsFirstResponder
+{
+	return YES;
+}
+
+- (void)windowDidResize:(NSNotification*)notification
+{
+	UiEvent e = {.kind = UiResize};
+
+	(void)notification;
+	e.x = (int)self.bounds.size.width;
+	e.y = (int)self.bounds.size.height;
+	enqueue(e);
+}
+
+- (void)drawRect:(NSRect)r
+{
+	CGContextRef c;
+
+	(void)r;
+	if(_guestImage == NULL)
+		return;
+	c = NSGraphicsContext.currentContext.CGContext;
+	CGContextSaveGState(c);
+	CGContextTranslateCTM(c, 0, self.bounds.size.height);
+	CGContextScaleCTM(c, 1, -1);
+	CGContextDrawImage(c, NSRectToCGRect(self.bounds), _guestImage);
+	CGContextRestoreGState(c);
+}
+
+- (void)resetCursorRects
+{
+	[self addCursorRect:self.bounds cursor:_guestCursor ?: NSCursor.arrowCursor];
+}
+
+/*
+ * Plan 9 buttons: left 1, middle 2, right 4, wheel 8 and 16.
+ * Option-click is middle, Command-click is right.
+ */
+- (void)mouse:(NSEvent*)e wheel:(int)wheel
+{
+	NSPoint p;
+	NSEventType t;
+	int bit, buttons;
+	UiEvent ev = {.kind = UiMouse};
+
+	if(self.shuttingDown)
+		return;
+#ifdef NINEVX_UI_TEST
+	/* Keep OS cursor movement from interleaving with scripted gestures. */
+	if(getenv("NINEVX_UI_TEST") && !injecting)
+		return;
+#endif
+	p = [self convertPoint:e.locationInWindow fromView:nil];
+	t = e.type;
+	if(e.buttonNumber == 0)
+		bit = 1;
+	else if(e.buttonNumber == 1)
+		bit = 4;
+	else
+		bit = 2;
+	if(t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown
+	|| t == NSEventTypeOtherMouseDown)
+		_buttons |= bit;
+	if(t == NSEventTypeLeftMouseUp || t == NSEventTypeRightMouseUp
+	|| t == NSEventTypeOtherMouseUp)
+		_buttons &= ~bit;
+	buttons = _buttons;
+	if(buttons&1){
+		if(e.modifierFlags & NSEventModifierFlagOption)
+			buttons = (buttons&~1)|2;
+		if(e.modifierFlags & NSEventModifierFlagCommand)
+			buttons = (buttons&~1)|4;
+	}
+	ev.x = (int)p.x;
+	ev.y = (int)p.y;
+	ev.buttons = buttons|wheel;
+	enqueue(ev);
+}
+
+- (void)mouseDown:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)mouseUp:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)mouseMoved:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)mouseDragged:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)rightMouseDown:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)rightMouseUp:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)rightMouseDragged:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)otherMouseDown:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)otherMouseUp:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)otherMouseDragged:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)flagsChanged:(NSEvent*)e { [self mouse:e wheel:0]; }
+
+- (void)scrollWheel:(NSEvent*)e
+{
+	if(e.scrollingDeltaY == 0)
+		return;
+	[self mouse:e wheel:e.scrollingDeltaY > 0 ? 8 : 16];
+	[self mouse:e wheel:0];
+}
+
+- (void)keyDown:(NSEvent*)e
+{
+	NSString *s;
+	NSUInteger i;
+	uint32_t r;
+	UiEvent ev = {.kind = UiKey};
+
+	if(self.shuttingDown)
+		return;
+#ifdef NINEVX_UI_TEST
+	if(getenv("NINEVX_UI_TEST") && !injecting)
+		return;
+#endif
+	s = e.characters;
+	for(i = 0; i < s.length; i++){
+		r = [s characterAtIndex:i];
+		/* combine a UTF-16 surrogate pair */
+		if(r >= 0xd800 && r <= 0xdbff && i+1 < s.length)
+			r = 0x10000 + ((r-0xd800)<<10) + ([s characterAtIndex:++i]-0xdc00);
+		ev.rune = keyrune(r);
+		enqueue(ev);
+	}
+}
+
+- (void)beginShutdown
+{
+	UiEvent e = {.kind = UiClose};
+
+	if(self.shuttingDown)
+		return;
+	self.shuttingDown = YES;
+	self.window.title = @"9vx — shutting down…";
+	enqueue(e);
+}
+
+- (BOOL)windowShouldClose:(NSWindow*)w
+{
+	NSAlert *alert;
+
+	if(self.shuttingDown || self.confirmingClose)
+		return NO;
+#ifdef NINEVX_UI_TEST
+	if(getenv("NINEVX_UI_TEST") && injecting != 2){
+		[self beginShutdown];
+		return NO;
+	}
+#endif
+	self.confirmingClose = YES;
+	alert = [[NSAlert alloc] init];
+	alert.messageText = @"Shut down 9vx?";
+	alert.informativeText = @"Save your work in Acme first. "
+		"Shutdown flushes the boot filesystem, but does not save unsaved editor buffers. "
+		"The window stays open until shutdown finishes.";
+	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:@"Shut Down"];
+	self.closeAlert = alert;
+	[alert beginSheetModalForWindow:w completionHandler:^(NSModalResponse response){
+		self.confirmingClose = NO;
+		self.closeAlert = nil;
+		if(response == NSAlertSecondButtonReturn)
+			[self beginShutdown];
+	}];
+	return NO;
+}
+
+/*
+ * The run loop stops only after kernel teardown.
+ */
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender
+{
+	(void)sender;
+	[self windowShouldClose:self.window];
+	return NSTerminateCancel;
+}
+
+#ifdef NINEVX_UI_TEST
+/*
+ * test_gui.py drives the window by writing one JSON command
+ * to $NINEVX_UI_TEST; the reply goes to the same path plus ".done".
+ */
+- (void)testCommand
+{
+	const char *path;
+	NSString *file, *text;
+	NSData *data;
+	NSDictionary *cmd, *state;
+	NSBitmapImageRep *rep;
+	NSEvent *ev;
+	NSPoint p;
+	NSEventType type;
+	NSArray *size;
+
+	path = getenv("NINEVX_UI_TEST");
+	if(path == NULL)
+		return;
+	file = @(path);
+	data = [NSData dataWithContentsOfFile:file];
+	if(data == nil)
+		return;
+	[[NSFileManager defaultManager] removeItemAtPath:file error:NULL];
+	cmd = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+	injecting = 1;
+	if(cmd[@"capture"]){
+		rep = [self bitmapImageRepForCachingDisplayInRect:self.bounds];
+		[self cacheDisplayInRect:self.bounds toBitmapImageRep:rep];
+		[[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+			writeToFile:cmd[@"capture"] atomically:YES];
+	}else if(cmd[@"text"]){
+		text = cmd[@"text"];
+		ev = [NSEvent keyEventWithType:NSEventTypeKeyDown
+			location:NSZeroPoint
+			modifierFlags:0
+			timestamp:0
+			windowNumber:self.window.windowNumber
+			context:nil
+			characters:text
+			charactersIgnoringModifiers:text
+			isARepeat:NO
+			keyCode:0];
+		[self keyDown:ev];
+	}else if(cmd[@"mouse"]){
+		p = NSMakePoint([cmd[@"x"] doubleValue], [cmd[@"y"] doubleValue]);
+		p = [self convertPoint:p toView:nil];
+		type = [cmd[@"mouse"] unsignedIntegerValue];
+		ev = [NSEvent mouseEventWithType:type
+			location:p
+			modifierFlags:[cmd[@"modifiers"] unsignedIntegerValue]
+			timestamp:0
+			windowNumber:self.window.windowNumber
+			context:nil
+			eventNumber:0
+			clickCount:1
+			pressure:1];
+		[self mouse:ev wheel:0];
+	}else if(cmd[@"resize"]){
+		size = cmd[@"resize"];
+		[self.window setContentSize:NSMakeSize([size[0] doubleValue], [size[1] doubleValue])];
+	}else if(cmd[@"prompt"]){
+		injecting = 2;
+		[self windowShouldClose:self.window];
+	}else if(cmd[@"answer"])
+		[self.closeAlert.buttons[[cmd[@"answer"] integerValue]-1000] performClick:nil];
+	else if(cmd[@"close"])
+		[self windowShouldClose:self.window];
+	else if(cmd[@"quit"])
+		[NSApp terminate:nil];
+	injecting = 0;
+	state = @{
+		@"width": @(CGImageGetWidth(_guestImage)),
+		@"height": @(CGImageGetHeight(_guestImage)),
+	};
+	if(cmd[@"lifecycle"])
+		state = @{
+			@"closing": @(self.shuttingDown),
+			@"confirming": @(self.confirmingClose),
+			@"title": self.window.title,
+			@"buttons": [self.closeAlert.buttons valueForKey:@"title"] ?: @[],
+		};
+	[[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL]
+		writeToFile:[file stringByAppendingString:@".done"] atomically:YES];
+}
+#endif
+
+- (void)tick:(NSTimer*)timer
+{
+	CGDataProviderRef provider;
+	CGColorSpaceRef cs;
+	CGImageRef image;
+	NSBitmapImageRep *rep;
+	NSImage *im;
+	NSPoint p;
+	NSPasteboard *pb;
+	NSString *error;
+	NSAlert *alert;
+	NSEvent *wake;
+	int done;
+
+	(void)timer;
+#ifdef NINEVX_UI_TEST
+	[self testCommand];
+#endif
+	pthread_mutex_lock(&mutex);
+	if(dirty){
+		provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)pixels);
+		cs = CGColorSpaceCreateDeviceRGB();
+		image = CGImageCreate(width, height, 8, 32, stride, cs,
+			(CGBitmapInfo)kCGImageAlphaNoneSkipLast, provider,
+			NULL, false, kCGRenderingIntentDefault);
+		CGColorSpaceRelease(cs);
+		CGDataProviderRelease(provider);
+		if(_guestImage)
+			CGImageRelease(_guestImage);
+		_guestImage = image;
+		dirty = 0;
+		[self setNeedsDisplay:YES];
+	}
+	if(cursordirty){
+		rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+			pixelsWide:16
+			pixelsHigh:16
+			bitsPerSample:8
+			samplesPerPixel:4
+			hasAlpha:YES
+			isPlanar:NO
+			colorSpaceName:NSDeviceRGBColorSpace
+			bytesPerRow:64
+			bitsPerPixel:32];
+		memcpy(rep.bitmapData, cursorpixels, sizeof cursorpixels);
+		im = [[NSImage alloc] initWithSize:NSMakeSize(16, 16)];
+		[im addRepresentation:rep];
+		self.guestCursor = [[NSCursor alloc] initWithImage:im hotSpot:NSMakePoint(cursorx, cursory)];
+		[self.window invalidateCursorRectsForView:self];
+		cursordirty = 0;
+	}
+	if(warpdirty){
+		p = [self convertPoint:NSMakePoint(warpx, warpy) toView:nil];
+		p = [self.window convertPointToScreen:p];
+#ifdef NINEVX_UI_TEST
+		if(!getenv("NINEVX_UI_TEST"))
+#endif
+			CGWarpMouseCursorPosition(CGPointMake(p.x, NSScreen.screens[0].frame.size.height-p.y));
+		warpdirty = 0;
+	}
+	pb = NSPasteboard.generalPasteboard;
+	if(snarfwrite){
+		[pb clearContents];
+		[pb setString:snarf forType:NSPasteboardTypeString];
+		snarfwrite = 0;
+	}else
+		snarf = [pb stringForType:NSPasteboardTypeString] ?: @"";
+	done = finished;
+	error = shutdownerror;
+	shutdownerror = nil;
+	pthread_mutex_unlock(&mutex);
+
+	if(error){
+		self.shuttingDown = NO;
+		self.window.title = @"9vx — shutdown failed";
+		fprintf(stderr, "9vx: shutdown failed: %s\n", error.UTF8String);
+#ifdef NINEVX_UI_TEST
+		if(!getenv("NINEVX_UI_TEST"))
+#endif
+		{
+			alert = [[NSAlert alloc] init];
+			alert.messageText = @"9vx has not shut down";
+			alert.informativeText = [error stringByAppendingString:
+				@"\nThe process has been kept alive; no forced exit was performed."];
+			[alert beginSheetModalForWindow:self.window completionHandler:nil];
+		}
+	}
+	if(done){
+		[NSApp stop:nil];
+		/* -stop: takes effect only after the next event. */
+		wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+			location:NSZeroPoint
+			modifierFlags:0
+			timestamp:0
+			windowNumber:0
+			context:nil
+			subtype:0
+			data1:0
+			data2:0];
+		[NSApp postEvent:wake atStart:YES];
+	}
+}
+
+@end
+
+static void*
+kernel(void *arg)
+{
+	Start *s;
+	int status;
+
+	s = arg;
+	status = s->fn(s->argc, s->argv);
+	pthread_mutex_lock(&mutex);
+	result = status;
+	finished = 1;
+	pthread_mutex_unlock(&mutex);
+	return NULL;
+}
+
+int
+uimain(int argc, char **argv, int (*fn)(int, char**))
+{
+	NSWindow *w;
+	NineView *v;
+	NSMenu *menu, *appmenu;
+	NSMenuItem *item;
+	NSTimer *timer;
+	NSWindowStyleMask style;
+	Start start;
+	pthread_t thread;
+	int i;
+
+	@autoreleasepool {
+		uienabled = 1;
+		if(pipe(eventpipe))
+			abort();
+		for(i = 0; i < 2; i++)
+			fcntl(eventpipe[i], F_SETFL, O_NONBLOCK);
+		[NSApplication sharedApplication];
+		[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+		style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+			| NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+		w = [[NSWindow alloc] initWithContentRect:NSMakeRect(50, 50, 1024, 768)
+			styleMask:style
+			backing:NSBackingStoreBuffered
+			defer:NO];
+		w.title = @"9vx — rio";
+		w.contentMinSize = NSMakeSize(320, 240);
+		v = [[NineView alloc] initWithFrame:NSMakeRect(0, 0, 1024, 768)];
+		w.contentView = v;
+		w.delegate = v;
+		w.acceptsMouseMovedEvents = YES;
+		NSApp.delegate = v;
+		menu = [[NSMenu alloc] init];
+		item = [[NSMenuItem alloc] init];
+		[menu addItem:item];
+		appmenu = [[NSMenu alloc] initWithTitle:@"9vx"];
+		[appmenu addItemWithTitle:@"Quit 9vx" action:@selector(terminate:) keyEquivalent:@"q"];
+		item.submenu = appmenu;
+		NSApp.mainMenu = menu;
+		[w makeFirstResponder:v];
+#ifdef NINEVX_UI_TEST
+		/*
+		 * Render offscreen so window management and user input cannot
+		 * race scripted gestures.  AppKit still lays out and draws the
+		 * real view.
+		 */
+		if(getenv("NINEVX_UI_TEST"))
+			[w setContentSize:NSMakeSize(1024, 768)];
+		else
+#endif
+		{
+			[w makeKeyAndOrderFront:nil];
+			[NSApp activateIgnoringOtherApps:YES];
+		}
+		[v windowDidResize:[NSNotification notificationWithName:NSWindowDidResizeNotification object:w]];
+		timer = [NSTimer timerWithTimeInterval:1.0/60 target:v selector:@selector(tick:)
+			userInfo:nil repeats:YES];
+		[NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+		start.argc = argc;
+		start.argv = argv;
+		start.fn = fn;
+		if(pthread_create(&thread, NULL, kernel, &start))
+			abort();
+		[NSApp run];
+		pthread_join(thread, NULL);
+		[w orderOut:nil];
+		close(eventpipe[0]);
+		close(eventpipe[1]);
+		return result;
+	}
+}
