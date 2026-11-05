@@ -42,6 +42,7 @@ typedef struct Mapping Mapping;
 typedef struct Space Space;
 typedef struct Fdwait Fdwait;
 typedef struct Hostwork Hostwork;
+typedef struct Semwait Semwait;
 
 struct Mapping
 {
@@ -1040,7 +1041,225 @@ extern long	sys_wait(uint32*);
 extern long	sysoseek(uint32*);
 extern long	sys_wstat(uint32*);
 extern long	sys_fwstat(uint32*);
+extern long	syssegdetach(uint32*);
+extern long	syssegbrk(uint32*);
+extern long	syssegflush(uint32*);
 extern long	sysexec(uint32*);
+
+/*
+ * 9front expands an unaligned attachment to cover the requested
+ * byte range.  Segment lookup, allocation and overlap policy
+ * remain in segment.c.
+ */
+static long
+armsegattach(uint32 *a)
+{
+	char *name;
+	ulong len, va;
+
+	name = uvalidaddr(a[1], 1, 0);
+	if(!vmemchr(name, 0, 4096))
+		error(Ebadarg);
+	len = PGROUND((ulong)a[3]+(a[2] & (BY2PG-1)));
+	va = PPN((ulong)a[2]);
+	if(!len || len > UserSize || va >= UserSize || len > UserSize-va)
+		error(Ebadarg);
+	if(a[2] && !va)
+		error(Ebadarg);
+	return segattach(up, a[0] & (SG_RONLY|SG_CEXEC), name, va, len);
+}
+
+static long
+armsegbrk(uint32 *a)
+{
+	int i;
+	Segment *s;
+
+	/*
+	 * The direct-run loader (ninevxregion) builds text and data
+	 * as SG_BSS segments, so syssegbrk's type check alone would
+	 * let a program grow them.  Refuse every slot below BSEG.
+	 */
+	for(i = 0; i < NSEG; i++){
+		s = up->seg[i];
+		if(!s || a[0] < s->base || a[0] >= s->top)
+			continue;
+		if(i < BSEG)
+			error(Ebadarg);
+		return syssegbrk(a);
+	}
+	error(Ebadarg);
+	return -1;
+}
+
+static long
+armsegfree(uint32 *a)
+{
+	ulong end, va, limit, from, to, pos, next, offset;
+	Segment *s;
+	Pte *pte;
+
+	end = (ulong)a[0]+a[1];
+	if(end > UserSize)
+		error(Ebadarg);
+	for(va = a[0]; va < end; va = s->top){
+		s = seg(up, va, 0);
+		if(s == nil)
+			error(Ebadarg);
+	}
+	for(va = a[0]; va < end; va = limit){
+		s = seg(up, va, 0);
+		limit = end < s->top ? end : s->top;
+		if(s->type & SG_RONLY)
+			continue;
+		/*
+		 * Match 9front: clear resident partial pages, discard whole
+		 * pages.  Stack partial pages use its diagnostic 0xfe fill.
+		 */
+		from = PGROUND(va);
+		to = PPN(limit);
+		for(pos = va; pos < limit; pos = next){
+			next = PGROUND(pos+1);
+			if(next > limit)
+				next = limit;
+			if(pos % BY2PG || next % BY2PG){
+				offset = pos-s->base;
+				pte = s->map[offset/PTEMAPMEM];
+				if(pte && pte->pages[(offset%PTEMAPMEM)/BY2PG])
+					memset(uvalidaddr(pos, next-pos, 1),
+						(s->type & SG_TYPE) == SG_STACK ? 0xfe : 0, next-pos);
+			}
+			if(next == from && to > from)
+				next = to;
+		}
+		qlock(&s->lk);
+		if(to > from)
+			mfreeseg(s, from, (to-from)/BY2PG);
+		qunlock(&s->lk);
+	}
+	flushmmu();
+	return 0;
+}
+
+static long
+armsegflush(uint32 *a)
+{
+	ulong end, va;
+	Segment *s;
+
+	end = (ulong)a[0]+a[1];
+	if(end > UserSize)
+		error(Ebadarg);
+	/* Validate the entire range before changing executable permissions. */
+	for(va = a[0]; va < end; va = s->top){
+		s = seg(up, va, 0);
+		if(s == nil)
+			error(Ebadarg);
+	}
+	return syssegflush(a);
+}
+
+/*
+ * The owner serializes guest execution and kernel accesses.
+ * Waiters key on segment+guest address, never the per-process
+ * host alias.  Revalidate after every sleep: another process
+ * may have freed pages or resized the segment.
+ */
+struct Semwait
+{
+	Semwait	*next;
+	Segment	*segment;
+	ulong	address;
+	Rendez	ready;
+	int	signaled;
+};
+
+static Semwait *semwaits;
+
+static int
+semready(void *arg)
+{
+	return ((Semwait*)arg)->signaled;
+}
+
+static int32*
+semaddr(ulong va, Segment *s)
+{
+	int32 *p;
+
+	if(va & 3 || seg(up, va, 0) != s)
+		error(Ebadarg);
+	p = uvalidaddr(va, 4, 1);
+	if(*p < 0)
+		error(Ebadarg);
+	return p;
+}
+
+static long
+armsema(uint64_t number, const uint64_t *a)
+{
+	Segment *s;
+	int32 *p, delta, value;
+	Semwait w, *x, **link;
+	int caught, acquired;
+	ulong deadline, now;
+
+	if(a[0] >= UserSize)
+		error(Ebadarg);
+	s = seg(up, a[0], 0);
+	p = semaddr(a[0], s);
+	if(number == SEMRELEASE){
+		delta = a[1];
+		if(delta < 0 || delta > INT32_MAX-*p)
+			error(Ebadarg);
+		value = *p += delta;
+		if(delta)
+			for(x = semwaits; x; x = x->next)
+				if(x->segment == s && x->address == a[0]){
+					x->signaled = 1;
+					wakeup(&x->ready);
+				}
+		return value;
+	}
+	if(*p > 0){
+		--*p;
+		return 1;
+	}
+	if(!(uint32)a[1])
+		return 0;
+	w = (Semwait){.next = semwaits, .segment = s, .address = a[0]};
+	incref(&s->ref);
+	semwaits = &w;
+	caught = waserror();
+	acquired = 0;
+	if(!caught){
+		deadline = msec()+(uint32)a[1];
+		for(;;){
+			p = semaddr(a[0], s);
+			if(*p > 0){
+				--*p;
+				acquired = 1;
+				break;
+			}
+			w.signaled = 0;
+			if(number == TSEMACQUIRE){
+				now = msec();
+				if(now >= deadline)
+					break;
+				tsleep(&w.ready, semready, &w, deadline-now);
+			}else
+				sleep(&w.ready, semready, &w);
+		}
+		poperror();
+	}
+	for(link = &semwaits; *link != &w; link = &(*link)->next)
+		;
+	*link = w.next;
+	putseg(s);
+	if(caught)
+		nexterror();
+	return acquired;
+}
 
 /*
  * Legacy 32-bit argument handlers.  The pointer-bit mask
@@ -1061,6 +1280,7 @@ static const struct {
 	[_FSESSION]	= {sys_fsession, 3, 2},
 	[FAUTH]		= {sysfauth, 2, 2},
 	[_FSTAT]	= {sys_fstat, 2, 2},
+	[SEGBRK]	= {armsegbrk, 2, 3},
 	[_MOUNT]	= {sys_mount, 4, 10},
 	[OPEN]		= {sysopen, 2, 1},
 	[_READ]		= {sys_read, 3, 2},
@@ -1077,6 +1297,10 @@ static const struct {
 	[_WSTAT]	= {sys_wstat, 0, 0},
 	[_FWSTAT]	= {sys_fwstat, 0, 0},
 	[NOTIFY]	= {sysnotify, 1, 1},
+	[SEGATTACH]	= {armsegattach, 4, 6},
+	[SEGDETACH]	= {syssegdetach, 1, 1},
+	[SEGFREE]	= {armsegfree, 2, 1},
+	[SEGFLUSH]	= {armsegflush, 2, 1},
 	[UNMOUNT]	= {sysunmount, 2, 3},
 	[_WAIT]		= {sys_wait, 1, 1},
 	[SEEK]		= {sysseek, 4, 1},
@@ -1096,6 +1320,9 @@ unsigned
 ninevxnargs(uint64_t number)
 {
 	switch(number){
+	case SEMACQUIRE:
+	case SEMRELEASE:
+	case TSEMACQUIRE:
 	case EXEC:
 	case RENDEZVOUS:
 		return 2;
@@ -1180,6 +1407,11 @@ ninevxcall(uint64_t number, const uint64_t args[5])
 		break;
 	case NSEC:
 		result = todget(nil);
+		break;
+	case SEMACQUIRE:
+	case SEMRELEASE:
+	case TSEMACQUIRE:
+		result = armsema(number, args);
 		break;
 	case NOTED:
 		action = (int32)args[0];
