@@ -33,3 +33,24 @@ g/^cl/ s/(void\*)/(void *v)/
 			t = BY2PG;
 		}
 .
+/^namec/-1i
+/*
+ * Under HVF, error() returns through gotolabel, which restores
+ * callee-saved registers from the label; namec's cleanup needs
+ * the current owners of these locals, so keep them in memory.
+ */
+#ifdef NINEVX_HVF
+#define	NAMECVOL	volatile
+#define	NAMECCHAN(x)	((Chan**)(x))
+#define	NAMECMHEAD(x)	((Mhead**)(x))
+#else
+#define	NAMECVOL
+#define	NAMECCHAN(x)	x
+#define	NAMECMHEAD(x)	x
+#endif
+.
+/^namec/,/^}/s!Chan \*c, \*cnew;!Chan *NAMECVOL c, *NAMECVOL cnew;!
+/^namec/,/^}/s!Mhead \*m;!Mhead *NAMECVOL m;!
+/^namec/,/^}/s!\&c,!NAMECCHAN(\&c),!g
+/^namec/,/^}/s!\&cnew,!NAMECCHAN(\&cnew),!g
+/^namec/,/^}/s!\&m,!NAMECMHEAD(\&m),!g

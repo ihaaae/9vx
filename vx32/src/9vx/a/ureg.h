@@ -1,3 +1,8 @@
+#ifdef NINEVX_HVF
+struct Ureg {
+	uint64 r[31], sp, pc, psr, type;
+};
+#else
 struct Ureg
 {
 	uint32	di;		/* general registers */
@@ -23,3 +28,4 @@ struct Ureg
 	};
 	uint32	ss;		/* old stack segment */
 };
+#endif

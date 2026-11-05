@@ -436,6 +436,14 @@ s/(ulong)buf/addr/
 /from/s/ulong/uint32/
 /^sysbrk_/s/ulong/uint32/
 /^sysrendezvous/s/ulong/uint32/
+/^sysrendezvous/i
+#ifdef NINEVX_HVF
+sysrendezvous(const uint64_t *arg)
+#else
+.
+/^sysrendezvous(uint32/a
+#endif
+.
 /^syssemacquire/s/ulong/uint32/
 /validaddr/ s/v/addr = uv/
 /addr =/d

@@ -872,7 +872,11 @@ sysbrk_(uint32 *arg)
 }
 
 long
+#ifdef NINEVX_HVF
+sysrendezvous(const uint64_t *arg)
+#else
 sysrendezvous(uint32 *arg)
+#endif
 {
 	uintptr tag, val;
 	Proc *p, **l;

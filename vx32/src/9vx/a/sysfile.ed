@@ -6,13 +6,21 @@
 ,s!return read(!return doread(!g
 /use varargs/,/va_end/c
 	// Plan 9 VX replaced dodgy varargs code
+#ifdef NINEVX_HVF
+	memcpy(&v, &arg[3], sizeof v);	/* arg[3] is only 4-byte aligned */
+#else
 	v = *(vlong*)&arg[3];
+#endif
 .
 ,s!^write(!dowrite(!
 ,s!return write(!return dowrite(!g
 /use varargs/,/va_end/c
 	// Plan 9 VX replaced dodgy varargs code
+#ifdef NINEVX_HVF
+	memcpy(&v, &arg[3], sizeof v);	/* arg[3] is only 4-byte aligned */
+#else
 	v = *(vlong*)&arg[3];
+#endif
 .
 g/^sys_/ s/ulong \*)/ulong *u)/
 g/va_list/d
@@ -32,6 +40,13 @@ g/va_list/d
 /^sysseek/s/ulong/uint32/
 /^sysoseek/s/ulong/uint32/
 .,/^}/g/ulong/s/ulong/uint32/
+/o.v = (long)arg/c
+#ifdef NINEVX_HVF
+	o.v = (int32)arg[1];	/* sign-extend the 32-bit offset */
+#else
+	o.v = (long)arg[1];
+#endif
+.
 /^sysfstat/s/ulong/uint32/
 /^sysstat/s/ulong/uint32/
 /^syschdir/s/ulong/uint32/
@@ -83,7 +98,7 @@ $a
 long
 kbind(char *new, char *old, int flag)
 {
-	return bindmount(1, 0, -1, -1, new, old, flag, nil);
+	return bindmount(0, -1, -1, new, old, flag, nil);
 }
 
 long

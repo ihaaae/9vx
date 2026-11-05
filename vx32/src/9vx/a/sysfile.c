@@ -706,7 +706,11 @@ syspread(uint32 *arg)
 	vlong v;
 
 	// Plan 9 VX replaced dodgy varargs code
+#ifdef NINEVX_HVF
+	memcpy(&v, &arg[3], sizeof v);	/* arg[3] is only 4-byte aligned */
+#else
 	v = *(vlong*)&arg[3];
+#endif
 
 	if(v == ~0ULL)
 		return doread(arg, nil);
@@ -777,7 +781,11 @@ syspwrite(uint32 *arg)
 	vlong v;
 
 	// Plan 9 VX replaced dodgy varargs code
+#ifdef NINEVX_HVF
+	memcpy(&v, &arg[3], sizeof v);	/* arg[3] is only 4-byte aligned */
+#else
 	v = *(vlong*)&arg[3];
+#endif
 
 	if(v == ~0ULL)
 		return dowrite(arg, nil);
@@ -871,7 +879,11 @@ sysoseek(uint32 *arg)
 	} o;
 	uint32 a[5];
 
+#ifdef NINEVX_HVF
+	o.v = (int32)arg[1];	/* sign-extend the 32-bit offset */
+#else
 	o.v = (long)arg[1];
+#endif
 	a[0] = 0;
 	a[1] = arg[0];
 	a[2] = o.u[0];

@@ -1212,11 +1212,23 @@ vlong2le(uchar *t, vlong from)
 	return t+sizeof(vlong);
 }
 
+#ifndef NINEVX_HVF
 static long order = 0x00010203;
+#endif
 
 static uchar*
 le2long(long *to, uchar *f)
 {
+#ifdef NINEVX_HVF
+	/* 9front time messages carry 4-byte big-endian fields; long is 8 bytes here. */
+	uint32 v = 0;
+	int i;
+
+	for(i = 0; i < 4; i++)
+		v = (v<<8) | f[i];
+	*to = (int32)v;
+	return f+4;
+#else
 	uchar *t, *o;
 	int i;
 
@@ -1225,11 +1237,19 @@ le2long(long *to, uchar *f)
 	for(i = 0; i < sizeof(long); i++)
 		t[o[i]] = f[i];
 	return f+sizeof(long);
+#endif
 }
 
 /*static*/ uchar*
 long2le(uchar *t, long from)
 {
+#ifdef NINEVX_HVF
+	int i;
+
+	for(i = 0; i < 4; i++)
+		t[i] = (uint32)from >> (24-8*i);
+	return t+4;
+#else
 	uchar *f, *o;
 	int i;
 
@@ -1238,6 +1258,7 @@ long2le(uchar *t, long from)
 	for(i = 0; i < sizeof(long); i++)
 		t[i] = f[o[i]];
 	return t+sizeof(long);
+#endif
 }
 
 char *Ebadtimectl = "bad time control";
@@ -1341,7 +1362,11 @@ writebintime(char *buf, int n)
 		todset(delta, 0, 0);
 		break;
 	case 'd':
+#ifdef NINEVX_HVF
+		if(n < sizeof(vlong)+4)
+#else
 		if(n < sizeof(vlong)+sizeof(long))
+#endif
 			error(Ebadtimectl);
 		p = le2vlong(&delta, p);
 		le2long(&period, p);

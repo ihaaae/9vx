@@ -95,3 +95,61 @@ tailkmesg(char *a, int n)
 /echoscreen(buf, n)/a
 	uartecho(buf, n);	// Plan 9 VX
 .
+1
+/static long order =/i
+#ifndef NINEVX_HVF
+.
++a
+#endif
+.
+1
+/le2long(long/
+/^{/+1,/^}/-1c
+#ifdef NINEVX_HVF
+	/* 9front time messages carry 4-byte big-endian fields; long is 8 bytes here. */
+	uint32 v = 0;
+	int i;
+
+	for(i = 0; i < 4; i++)
+		v = (v<<8) | f[i];
+	*to = (int32)v;
+	return f+4;
+#else
+	uchar *t, *o;
+	int i;
+
+	t = (uchar*)to;
+	o = (uchar*)&order;
+	for(i = 0; i < sizeof(long); i++)
+		t[o[i]] = f[i];
+	return f+sizeof(long);
+#endif
+.
+1
+/^long2le(uchar/
+/^{/+1,/^}/-1c
+#ifdef NINEVX_HVF
+	int i;
+
+	for(i = 0; i < 4; i++)
+		t[i] = (uint32)from >> (24-8*i);
+	return t+4;
+#else
+	uchar *f, *o;
+	int i;
+
+	f = (uchar*)&from;
+	o = (uchar*)&order;
+	for(i = 0; i < sizeof(long); i++)
+		t[i] = f[o[i]];
+	return t+sizeof(long);
+#endif
+.
+1
+/if(n < sizeof(vlong)+sizeof(long))/c
+#ifdef NINEVX_HVF
+		if(n < sizeof(vlong)+4)
+#else
+		if(n < sizeof(vlong)+sizeof(long))
+#endif
+.

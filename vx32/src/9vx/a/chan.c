@@ -1313,15 +1313,29 @@ nameerror(char *name, char *err)
  * can attach the correct name.  Sysstat and sys_stat need the
  * correct name so they can rewrite the stat info.
  */
+/*
+ * Under HVF, error() returns through gotolabel, which restores
+ * callee-saved registers from the label; namec's cleanup needs
+ * the current owners of these locals, so keep them in memory.
+ */
+#ifdef NINEVX_HVF
+#define	NAMECVOL	volatile
+#define	NAMECCHAN(x)	((Chan**)(x))
+#define	NAMECMHEAD(x)	((Mhead**)(x))
+#else
+#define	NAMECVOL
+#define	NAMECCHAN(x)	x
+#define	NAMECMHEAD(x)	x
+#endif
 Chan*
 namec(char *aname, int amode, int omode, ulong perm)
 {
 	int len, n, t, nomount;
-	Chan *c, *cnew;
+	Chan *NAMECVOL c, *NAMECVOL cnew;
 	Path *path;
 	Elemlist e;
 	Rune r;
-	Mhead *m;
+	Mhead *NAMECVOL m;
 	char *createerr, tmperrbuf[ERRMAX];
 	char *name;
 
@@ -1441,7 +1455,7 @@ namec(char *aname, int amode, int omode, ulong perm)
 		e.nelems--;
 	}
 
-	if(walk(&c, e.elems, e.nelems, nomount, &e.nerror) < 0){
+	if(walk(NAMECCHAN(&c), e.elems, e.nelems, nomount, &e.nerror) < 0){
 		if(e.nerror < 0 || e.nerror > e.nelems){
 			print("namec %s walk error nerror=%d\n", aname, e.nerror);
 			e.nerror = 0;
@@ -1460,7 +1474,7 @@ namec(char *aname, int amode, int omode, ulong perm)
 		/* no need to maintain path - cannot dotdot an Abind */
 		m = nil;
 		if(!nomount)
-			domount(&c, &m, nil);
+			domount(NAMECCHAN(&c), NAMECMHEAD(&m), nil);
 		if(c->umh != nil)
 			putmhead(c->umh);
 		c->umh = m;
@@ -1475,7 +1489,7 @@ namec(char *aname, int amode, int omode, ulong perm)
 		incref(&path->ref);
 		m = nil;
 		if(!nomount)
-			domount(&c, &m, &path);
+			domount(NAMECCHAN(&c), NAMECMHEAD(&m), &path);
 
 		/* our own copy to open or remove */
 		c = cunique(c);
@@ -1547,7 +1561,7 @@ if(c->umh != nil){
 		 */
 		e.nelems++;
 		e.nerror++;
-		if(walk(&c, e.elems+e.nelems-1, 1, nomount, nil) == 0){
+		if(walk(NAMECCHAN(&c), e.elems+e.nelems-1, 1, nomount, nil) == 0){
 			if(omode&OEXCL)
 				error(Eexist);
 			omode |= OTRUNC;
@@ -1597,7 +1611,7 @@ if(c->umh != nil){
 		m = nil;
 		cnew = nil;	/* is this assignment necessary? */
 		if(!waserror()){	/* try create */
-			if(!nomount && findmount(&cnew, &m, c->type, c->dev, c->qid))
+			if(!nomount && findmount(NAMECCHAN(&cnew), NAMECMHEAD(&m), c->type, c->dev, c->qid))
 				cnew = createdir(cnew, m);
 			else{
 				cnew = c;
@@ -1639,7 +1653,7 @@ if(c->umh != nil){
 		createerr = up->errstr;
 		up->errstr = tmperrbuf;
 		/* note: we depend that walk does not error */
-		if(walk(&c, e.elems+e.nelems-1, 1, nomount, nil) < 0){
+		if(walk(NAMECCHAN(&c), e.elems+e.nelems-1, 1, nomount, nil) < 0){
 			up->errstr = createerr;
 			error(createerr);	/* report true error */
 		}

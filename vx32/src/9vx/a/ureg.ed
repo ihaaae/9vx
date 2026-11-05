@@ -1,1 +1,11 @@
 ,s/ulong/uint32/g
+0a
+#ifdef NINEVX_HVF
+struct Ureg {
+	uint64 r[31], sp, pc, psr, type;
+};
+#else
+.
+$a
+#endif
+.

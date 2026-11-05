@@ -168,7 +168,11 @@ void	newmach(void);
 void	oserror(void);
 void	oserrstr(void);
 void restoretty(void);
+#ifdef __aarch64__
+int	setlabel(Label*) __attribute__((returns_twice));
+#else
 int	setlabel(Label*);
+#endif
 void	setsigsegv(int invx32);
 int	tailkmesg(char*, int);
 void	trap(Ureg*);

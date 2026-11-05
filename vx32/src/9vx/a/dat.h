@@ -44,6 +44,11 @@ struct Lock
 
 struct Label
 {
+#ifdef __aarch64__
+	uint64 regs[12]; /* x19-x30, including return PC */
+	uint64 sp;
+	uint64 fpregs[8]; /* ABI-preserved low halves of v8-v15 */
+#else
 	uint64	bp;  // Plan 9 VX
 	uint64	bx;
 	uint64	si;
@@ -54,6 +59,7 @@ struct Label
 	uint64	r13;
 	uint64	r14;
 	uint64	r15;
+#endif
 };
 
 
@@ -73,6 +79,10 @@ enum
 
 struct	FPsave
 {
+#ifdef NINEVX_HVF
+	uint64 regs[32][2];
+	uint32 control, status;
+#else
 	ushort	control;
 	ushort	r1;
 	ushort	status;
@@ -86,6 +96,7 @@ struct	FPsave
 	ushort	oselector;
 	ushort	r5;
 	uchar	regs[80];	/* floating point registers */
+#endif
 };
 
 struct Confmem
