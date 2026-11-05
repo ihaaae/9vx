@@ -27,6 +27,10 @@
 #include	"fns.h"
 #include	"error.h"
 
+#ifdef NINEVX_HVF
+#include "hvf/hostio.h"
+#endif
+
 enum
 {
 	Trace = 0,
@@ -34,6 +38,9 @@ enum
 };
 
 extern char *canopen;
+#ifdef NINEVX_HVF
+extern char *hvfroot;
+#endif
 extern Path *addelem(Path*, char*, Chan*);
 static char *uidtoname(int);
 static char *gidtoname(int);
@@ -78,20 +85,31 @@ fsqid(struct stat *st)
 	Qid q;
 	int dev;
 	static int nqdev;
+#ifdef NINEVX_HVF
+	static uchar qdev[65536];
+	static Lock qdevlock;
+#else
 	static uchar *qdev;
 
 	if(qdev == 0)
 		qdev = smalloc(65536U);
+#endif
 
 	q.type = 0;
 	if((st->st_mode&S_IFMT) ==  S_IFDIR)
 		q.type = QTDIR;
 
 	dev = st->st_dev & 0xFFFFUL;
+#ifdef NINEVX_HVF
+	lock(&qdevlock);
+#endif
 	if(qdev[dev] == 0)
 		qdev[dev] = ++nqdev;
 	
 	q.path = (vlong)qdev[dev]<<48;
+#ifdef NINEVX_HVF
+	unlock(&qdevlock);
+#endif
 	q.path ^= st->st_ino;
 	q.vers = st->st_mtime;
 	
@@ -112,7 +130,13 @@ fsattach(char *spec)
 		error(up->genbuf);
 	}
 
+#ifdef NINEVX_HVF
+	/* Attach is not a kprocdev callback. Keep its host stat isolated. */
+	struct stat *sp = &st;
+	if(HOSTIO(stat(hvfroot, sp)) < 0)
+#else
 	if(stat("/", &st) < 0)
+#endif
 		oserror();
 
 	c = devattach(FsChar, 0);
@@ -167,10 +191,18 @@ fspath(Chan *c, char *suffix)
 	ufd = c->aux;
 	s = ufd->path->s;
 	len = strlen(s)+1;
+#ifdef NINEVX_HVF
+	len += strlen(hvfroot);
+#endif
 	if(suffix)
 		len += 1+strlen(suffix);
 	t = smalloc(len);
+#ifdef NINEVX_HVF
+	strcpy(t, hvfroot);
+	strcat(t, s);
+#else
 	strcpy(t, s);
+#endif
 	if(suffix){
 		if(s[strlen(s)-1] != '/')
 			strcat(t, "/");
@@ -305,13 +337,29 @@ fsstat(Chan *c, uchar *buf, int n)
 		error(Eshortstat);
 
 	path = fspath(c, nil);
+#ifdef NINEVX_HVF
+	if(waserror()){
+		free(path);
+		nexterror();
+	}
+	if(fsdirstat(path, c->dev, &d) < 0)
+		oserror();
+#else
 	if(fsdirstat(path, c->dev, &d) < 0){
 		free(path);
 		oserror();
 	}
+#endif
 	if(strcmp(ufd->path->s, "/") == 0)
 		d.name = "/";
+#ifdef NINEVX_HVF
+	if(isuaddr(buf))
+		buf = uvalidaddr(buf-up->pmmu.uzero, n, 1);
+#endif
 	n = convD2M(&d, buf, n);
+#ifdef NINEVX_HVF
+	poperror();
+#endif
 	free(path);
 	return n;
 }
@@ -385,7 +433,11 @@ fsopen(Chan *c, int mode)
 			m = OREAD;
 		if(mode & OTRUNC)
 			m |= O_TRUNC;
+#ifdef NINEVX_HVF
+		if((ufd->fd = open(path, m)) < 0 && (errno == EINTR || opensocket(ufd, path) < 0)){
+#else
 		if((ufd->fd = open(path, m)) < 0 && opensocket(ufd, path) < 0){
+#endif
 			free(path);
 			oserror();
 		}
@@ -515,11 +567,18 @@ fsread(Chan *c, void *va, long n, vlong offset)
 	int r;
 	UnixFd *ufd;
 
+#ifdef NINEVX_HVF
+	ufd = c->aux;
+	if(c->qid.type & QTDIR)
+		r = fsdirread(c, va, n, offset);
+	else if(ufd->issocket)
+#else
 	if(c->qid.type & QTDIR)
 		return fsdirread(c, va, n, offset);
 
 	ufd = c->aux;
 	if(ufd->issocket)
+#endif
 		r = read(ufd->fd, va, n);
 	else
 		r = pread(ufd->fd, va, n, offset);
@@ -683,6 +742,13 @@ fsremove(Chan *c)
 	char *path;
 	UnixFd *ufd;
 
+#ifdef NINEVX_HVF
+	/* remove consumes the channel even on error, just like 9P Tremove. */
+	if(waserror()){
+		fsclose(c);
+		nexterror();
+	}
+#endif
 	ufd = c->aux;
 	if(Trace)
 		print("fsremove %s\n", ufd->path->s);
@@ -701,6 +767,10 @@ fsremove(Chan *c)
 	}
 	free(path);
 	poperror();
+#ifdef NINEVX_HVF
+	poperror();
+	fsclose(c);
+#endif
 }
 
 Dev fsdevtab = {
@@ -743,6 +813,9 @@ struct User {
 
 static User *utab[64];
 static User *gtab[64];
+#ifdef NINEVX_HVF
+static QLock userlock;
+#endif
 
 static User*
 adduser(struct passwd *p)
@@ -848,7 +921,13 @@ uidtoname(int uid)
 {
 	User *u;
 	
+#ifdef NINEVX_HVF
+	qlock(&userlock);
+#endif
 	u = uid2user(uid);
+#ifdef NINEVX_HVF
+	qunlock(&userlock);
+#endif
 	if(u == nil)
 		return "?";
 	return u->name;
@@ -859,7 +938,13 @@ gidtoname(int gid)
 {
 	User *u;
 	
+#ifdef NINEVX_HVF
+	qlock(&userlock);
+#endif
 	u = gid2user(gid);
+#ifdef NINEVX_HVF
+	qunlock(&userlock);
+#endif
 	if(u == nil)
 		return "?";
 	return u->name;
@@ -870,7 +955,13 @@ nametouid(char *name)
 {
 	User *u;
 	
+#ifdef NINEVX_HVF
+	qlock(&userlock);
+#endif
 	u = uname2user(name);
+#ifdef NINEVX_HVF
+	qunlock(&userlock);
+#endif
 	if(u == nil)
 		return -1;
 	return u->id;
@@ -881,7 +972,13 @@ nametogid(char *name)
 {
 	User *u;
 	
+#ifdef NINEVX_HVF
+	qlock(&userlock);
+#endif
 	u = gname2user(name);
+#ifdef NINEVX_HVF
+	qunlock(&userlock);
+#endif
 	if(u == nil)
 		return -1;
 	return u->id;
