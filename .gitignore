@@ -1,0 +1,13 @@
+# Local scratch, roots and build products; never ignore the whole .amp tree.
+/.amp/in/
+/rootfs/
+/kernel-build/
+/dist/
+/probe
+/run
+/run-ui-test
+/*.arm64
+/*.dSYM/
+__pycache__/
+*.pyc
+.DS_Store
