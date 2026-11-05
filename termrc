@@ -1,0 +1,3 @@
+#!/bin/rc
+# Hosted terminal startup; no hardware, network or authentication daemons.
+if(test -f /rc/bin/termrc.local) . /rc/bin/termrc.local

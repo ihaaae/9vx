@@ -1,0 +1,20 @@
+# Hosted root: init/newns reconstructs this from /srv/boot.
+bind #c /dev
+bind #d /fd
+bind -c #e /env
+bind #p /proc
+bind -c #s /srv
+mount -C /srv/boot /root
+bind -a $rootdir /
+bind /$cputype/bin /bin
+bind $rootdir/rc /rc
+bind $rootdir/mnt /mnt
+bind -a /rc/bin /bin
+bind #Z/boot /boot
+bind -a #S /dev
+bind -a #I /net
+bind -qa #i /dev
+bind -qa #m /dev
+cd /usr/$user
+. /lib/namespace.local
+. /usr/$user/lib/namespace
