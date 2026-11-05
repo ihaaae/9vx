@@ -9,10 +9,15 @@
 #define	BI2WD		32			/* bits per word */
 #define	BY2WD		4			/* bytes per word */
 #define	BY2V		8			/* bytes per double word */
+#ifdef NINEVX_HVF
+#define BY2PG           16384           /* macOS/HVF mapping granule */
+#define PGSHIFT         14
+#else
 #define	BY2PG		4096			/* bytes per page */
+#define	PGSHIFT		12			/* log(BY2PG) */
+#endif
 #define	WD2PG		(BY2PG/BY2WD)		/* words per page */
 #define	BY2XPG		(4096*1024)		/* bytes per big page */
-#define	PGSHIFT		12			/* log(BY2PG) */
 #define CACHELINESZ	32			/* pentium & later */
 #define	BLOCKALIGN	8
 #define FPalign		16			/* required for FXSAVE */

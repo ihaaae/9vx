@@ -2,3 +2,13 @@
 /KSTACK/ s/[0-9]\+/(1024*1024)/
 /USTKTOP/ s/VMAP-BY2PG/0x10000000/
 /APM40SEG/d
+/^#define.*PGSHIFT/d
+/^#define.*BY2PG/c
+#ifdef NINEVX_HVF
+#define BY2PG           16384           /* macOS/HVF mapping granule */
+#define PGSHIFT         14
+#else
+#define BY2PG           4096
+#define PGSHIFT         12
+#endif
+.

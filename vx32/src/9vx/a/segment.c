@@ -451,6 +451,10 @@ ibrk(ulong addr, int seg)
 	if(addr == 0)
 		return s->base;
 
+#ifdef NINEVX_HVF
+	if(addr > USTKTOP)
+		error(Enovmem);
+#endif
 	qlock(&s->lk);
 
 	/* We may start with the bss overlapping the data */
@@ -465,6 +469,13 @@ ibrk(ulong addr, int seg)
 	newtop = PGROUND(addr);
 	newsize = (newtop-s->base)/BY2PG;
 	if(newtop < s->top) {
+#ifdef NINEVX_HVF
+		/* Shared aliases must not retain pages beyond a shortened segment. */
+		if(s->ref.ref > 1){
+			qunlock(&s->lk);
+			error(Einuse);
+		}
+#endif
 		mfreeseg(s, newtop, (s->top-newtop)/BY2PG);
 		s->top = newtop;
 		s->size = newsize;
@@ -482,7 +493,12 @@ ibrk(ulong addr, int seg)
 		ns = up->seg[i];
 		if(ns == 0 || ns == s)
 			continue;
+#ifdef NINEVX_HVF
+		/* Any overlap, not only a top landing inside ns. */
+		if(s->base < ns->top && newtop > ns->base) {
+#else
 		if(newtop >= ns->base && newtop < ns->top) {
+#endif
 			qunlock(&s->lk);
 			error(Esoverlap);
 		}
@@ -584,8 +600,13 @@ isoverlap(Proc *p, ulong va, int len)
 		ns = p->seg[i];
 		if(ns == 0)
 			continue;
+#ifdef NINEVX_HVF
+		/* Any overlap, including va..newtop enclosing ns. */
+		if(va < ns->top && newtop > ns->base)
+#else
 		if((newtop > ns->base && newtop <= ns->top) ||
 		   (va >= ns->base && va < ns->top))
+#endif
 			return ns;
 	}
 	return nil;
@@ -647,7 +668,12 @@ segattach(Proc *p, ulong attr, char *name, ulong va, ulong len)
 
 	vmemchr(name, 0, ~0);
 
+#ifdef NINEVX_HVF
+	/* The ARM64 eager loader can leave image slots empty. */
+	for(sno = BSEG+1; sno < NSEG; sno++)
+#else
 	for(sno = 0; sno < NSEG; sno++)
+#endif
 		if(p->seg[sno] == nil && sno != ESEG)
 			break;
 
@@ -678,6 +704,10 @@ segattach(Proc *p, ulong attr, char *name, ulong va, ulong len)
 	 * or the address space is exhausted.
 	 */
 	if(va == 0) {
+#ifdef NINEVX_HVF
+		if(len >= p->seg[SSEG]->base)
+			error(Enovmem);
+#endif
 		va = p->seg[SSEG]->base - len;
 		for(;;) {
 			os = isoverlap(p, va, len);
@@ -690,6 +720,10 @@ segattach(Proc *p, ulong attr, char *name, ulong va, ulong len)
 		}
 	}
 
+#ifdef NINEVX_HVF
+	if(va == 0 || va >= USTKTOP || len > USTKTOP-va)
+		error(Ebadarg);
+#endif
 	va = va&~(BY2PG-1);
 	if(isoverlap(p, va, len) != nil)
 		error(Esoverlap);
@@ -774,6 +808,10 @@ syssegflush(uint32 *arg)
 			goto more;
 
 		qunlock(&s->lk);
+#ifdef NINEVX_HVF
+		/* Reinstall executable mappings, including other shared users. */
+		procflushseg(s);
+#endif
 	}
 	flushmmu();
 	return 0;

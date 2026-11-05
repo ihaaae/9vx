@@ -93,3 +93,12 @@ s/(void\*)a/a/
 /m;/ s/m/m_/
 /KZERO/ s/(.*)/(isuaddr(a))/
 +1 s/validaddr(.*)/uvalidaddr(a-up->pmmu.uzero, 1, 0)/
+1
+/^uvalidaddr/-1i
+/* HVF faults pages explicitly instead of relying on host SIGSEGV. */
+#ifndef NINEVX_HVF
+.
+/^seg/-1i
+#endif
+
+.

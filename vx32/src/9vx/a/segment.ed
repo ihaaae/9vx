@@ -25,3 +25,70 @@
 .
 /^syssegflush/s/ulong/uint32/
 g/validaddr/d
+/if(newtop >= ns->base/c
+#ifdef NINEVX_HVF
+		/* Any overlap, not only a top landing inside ns. */
+		if(s->base < ns->top && newtop > ns->base) {
+#else
+		if(newtop >= ns->base && newtop < ns->top) {
+#endif
+.
+1
+/^ibrk(/
+/return s->base;/+1a
+#ifdef NINEVX_HVF
+	if(addr > USTKTOP)
+		error(Enovmem);
+#endif
+.
+/if(newtop < s->top) {/a
+#ifdef NINEVX_HVF
+		/* Shared aliases must not retain pages beyond a shortened segment. */
+		if(s->ref.ref > 1){
+			qunlock(&s->lk);
+			error(Einuse);
+		}
+#endif
+.
+1
+/^segattach(/
+/for(sno = 0; sno < NSEG; sno++)/c
+#ifdef NINEVX_HVF
+	/* The ARM64 eager loader can leave image slots empty. */
+	for(sno = BSEG+1; sno < NSEG; sno++)
+#else
+	for(sno = 0; sno < NSEG; sno++)
+#endif
+.
+/if(va == 0) {/a
+#ifdef NINEVX_HVF
+		if(len >= p->seg[SSEG]->base)
+			error(Enovmem);
+#endif
+.
+/va = va&/i
+#ifdef NINEVX_HVF
+	if(va == 0 || va >= USTKTOP || len > USTKTOP-va)
+		error(Ebadarg);
+#endif
+.
+1
+/^syssegflush(/
+/goto more;/
+/qunlock/a
+#ifdef NINEVX_HVF
+		/* Reinstall executable mappings, including other shared users. */
+		procflushseg(s);
+#endif
+.
+1
+/^isoverlap(/
+/if((newtop/,/va >= ns->base/c
+#ifdef NINEVX_HVF
+		/* Any overlap, including va..newtop enclosing ns. */
+		if(va < ns->top && newtop > ns->base)
+#else
+		if((newtop > ns->base && newtop <= ns->top) ||
+		   (va >= ns->base && va < ns->top))
+#endif
+.

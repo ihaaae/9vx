@@ -355,6 +355,8 @@ okaddr(ulong addr, ulong len, int write)
 	return 0;
 }
 
+/* HVF faults pages explicitly instead of relying on host SIGSEGV. */
+#ifndef NINEVX_HVF
 void*
 uvalidaddr(ulong addr, ulong len, int write)
 {
@@ -411,6 +413,7 @@ vmemchr(void *s, int c, int n)
 	/* fits in one page */
 	return memchr((void*)a, c, n);
 }
+#endif
 
 Segment*
 seg(Proc *p, ulong addr, int dolock)

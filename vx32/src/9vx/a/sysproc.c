@@ -217,6 +217,26 @@ l2be(long l)
 
 static char Echanged[] = "exec arguments changed underfoot";
 
+/*
+ * Executable layout.  In the x86 build these names expand to the
+ * original expressions, so its sysexec is unchanged.  9front ARM64
+ * images carry a 64-bit entry after the header, use 8-byte argv
+ * words, a 64K text alignment and a 72-byte Tos.
+ */
+#ifdef NINEVX_HVF
+typedef uint64 Execword;
+enum { Execbase = 0x10000, Execalign = 65536, Exectos = 72, Execmagic = R_MAGIC };
+#define	BY2EW		sizeof(Execword)
+#else
+#define	Execword	uint32
+#define	Execbase	UTZERO
+#define	Execalign	BY2PG
+#define	Exectos		sizeof(Tos)
+#define	BY2EW		BY2WD
+#define	hdrsize		sizeof(Exec)
+#define	estack		TSTKTOP
+#endif
+
 long
 sysexec(uint32 *arg)
 {
@@ -240,6 +260,10 @@ sysexec(uint32 *arg)
 	}
 
 	ufile = uvalidaddr(arg[0], 1, 0);
+#ifdef NINEVX_HVF
+	if(vmemchr(ufile, 0, 4096) == nil)
+		error(Efilename);
+#endif
 	file = validnamedup(ufile, 1);
 	tc = namec(file, Aopen, OEXEC, 0);
 	kstrdup((char**)&elem, up->genbuf);
@@ -285,23 +309,42 @@ sysexec(uint32 *arg)
 	 * #! has had its chance, now we need a real binary
 	 */
 	uint32 magic, entry, text, etext, data, edata, bss, ebss;
+#ifdef NINEVX_HVF
+	ulong hdrsize = sizeof(Exec), estack = TSTKTOP;
+#endif
 
 	magic = l2be(exec.magic);
+#ifdef NINEVX_HVF
+	if(n != sizeof(Exec) || magic != Execmagic)
+#else
 	if(n != sizeof(Exec) || l2be(exec.magic) != AOUT_MAGIC)
+#endif
 		error(Ebadexec);
 
 	entry = l2be(exec.entry);
+#ifdef NINEVX_HVF
+	uchar epc[8];
+	uvlong widepc = 0;
+	if(devtab[tc->type]->read(tc, epc, sizeof epc, hdrsize) != sizeof epc)
+		error(Ebadexec);
+	for(i = 0; i < sizeof epc; i++)
+		widepc = (widepc<<8) | epc[i];
+	if(widepc >= USTKTOP || (widepc & 3))
+		error(Ebadexec);
+	entry = widepc;
+	hdrsize += sizeof epc;
+#endif
 	text = l2be(exec.text);
 	data = l2be(exec.data);
 	bss = l2be(exec.bss);
-	etext = ROUND(UTZERO+sizeof(Exec)+text, BY2PG);
+	etext = ROUND(Execbase+hdrsize+text, Execalign);
 	edata = ROUND(etext + data, BY2PG);
 	ebss = ROUND(etext + data + bss, BY2PG);
 	
 //iprint("entry %#lux text %#lux data %#lux bss %#lux\n", entry, text, data, bss);
 //iprint("etext %#lux edata %#lux ebss %#lux\n", etext, edata, ebss);
 
-	if(entry < UTZERO+sizeof(Exec) || entry >= UTZERO+sizeof(Exec)+text)
+	if(entry < Execbase+hdrsize || entry >= Execbase+hdrsize+text)
 		error(Ebadexec);
 	
 	/* many overflow possibilities */
@@ -309,6 +352,28 @@ sysexec(uint32 *arg)
 	|| etext >= USTKTOP || edata >= USTKTOP || ebss >= USTKTOP
 	|| etext >= USTKTOP || edata < etext || ebss < edata)
 		error(Ebadexec);
+
+#ifdef NINEVX_HVF
+	/* Preserve attached segments and reject a collision before committing. */
+	if(ebss > USTKTOP-USTKSIZE)
+		error(Ebadexec);
+	for(i = BSEG+1; i < NSEG; i++){
+		Segment *s = up->seg[i];
+		if(s && !(s->type & SG_CEXEC) &&
+		   ((Execbase < s->top && ebss > s->base) || s->top > USTKTOP-USTKSIZE))
+			error(Esoverlap);
+	}
+	/* Temporary stack must not hide a live attached segment or old heap. */
+	for(;;){
+		Segment *s;
+		if(estack <= USTKSIZE)
+			error(Enovmem);
+		s = isoverlap(up, estack-USTKSIZE, USTKSIZE);
+		if(s == nil)
+			break;
+		estack = s->base;
+	}
+#endif
 
 	/*
 	 * Copy argv into new stack segment temporarily mapped elsewhere.
@@ -323,11 +388,11 @@ sysexec(uint32 *arg)
 		strbytes += strlen(progarg[i]) + 1;
 
 	argp = arg[1];
-	for(nargv=0;; nargv++, argp += BY2WD){
-		uint32 a;
+	for(nargv=0;; nargv++, argp += BY2EW){
+		Execword a;
 		char *str;
 
-		a = *(uint32*)uvalidaddr(argp, BY2WD, 0);
+		a = *(Execword*)uvalidaddr(argp, BY2EW, 0);
 		if(a == 0)
 			break;
 		str = uvalidaddr(a, 1, 0);
@@ -335,6 +400,10 @@ sysexec(uint32 *arg)
 		if(nprogarg > 0 && nargv == 0)
 			continue;	/* going to skip argv[0] on #! */
 		strbytes += n;
+#ifdef NINEVX_HVF
+		if(strbytes > USTKSIZE/2 || nargv >= USTKSIZE/(2*BY2EW))
+			error(Etoobig);
+#endif
 	}
 	if(nargv == 0)
 		error("exec missing argv");
@@ -345,10 +414,10 @@ sysexec(uint32 *arg)
 	 */
 	if(nprogarg > 0){
 		nargv--;
-		arg[1] += BY2WD;
+		arg[1] += BY2EW;
 	}
 
-	ssize = BY2WD*((nprogarg+nargv)+1) + ROUND(strbytes, BY2WD) + sizeof(Tos);
+	ssize = BY2EW*((nprogarg+nargv)+1) + ROUND(strbytes, BY2EW) + Exectos;
 
 	/*
 	 * 8-byte align SP for those (e.g. sparc) that need it.
@@ -356,6 +425,9 @@ sysexec(uint32 *arg)
 	 */
 	if((ssize+4) & 7)
 		ssize += 4;
+#ifdef NINEVX_HVF
+	ssize += 16;	/* Room to align the argc slot to 16 bytes. */
+#endif
 	spage = (ssize+(BY2PG-1)) >> PGSHIFT;
 
 	/*
@@ -374,37 +446,49 @@ sysexec(uint32 *arg)
 		qunlock(&up->seglock);
 		nexterror();
 	}
-	up->seg[ESEG] = newseg(SG_STACK, TSTKTOP-USTKSIZE, USTKSIZE/BY2PG);
+	up->seg[ESEG] = newseg(SG_STACK, estack-USTKSIZE, USTKSIZE/BY2PG);
 	flushmmu();	// Needed for Plan 9 VX  XXX really?
+#ifdef NINEVX_HVF
+	uvalidaddr(estack-ssize, ssize, 1);
+#endif
 
 	/*
 	 * Top-of-stack structure.
 	 */
 	uchar *uzero;
 	uzero = up->pmmu.uzero;
+#ifndef NINEVX_HVF
 	Tos *tos;
+#endif
 	uint32 utos;
-	utos = USTKTOP - sizeof(Tos);
-	tos = (Tos*)(uzero + utos + TSTKTOP - USTKTOP);
+	utos = USTKTOP - Exectos;
+#ifdef NINEVX_HVF
+	memset(uzero + utos + estack - USTKTOP, 0, Exectos);
+#else
+	tos = (Tos*)(uzero + utos + estack - USTKTOP);
 	tos->cyclefreq = m->cyclefreq;
 	cycles((uvlong*)&tos->pcycles);
 	tos->pcycles = -tos->pcycles;
 	tos->kcycles = tos->pcycles;
 	tos->clock = 0;
+#endif
 
 	/*
 	 * Argument pointers and strings, together.
 	 */
 	char *bp, *ep;
-	uint32 *targp;
+	Execword *targp;
 	uint32 ustrp, uargp;
 
-	ustrp = utos - ROUND(strbytes, BY2WD);
-	uargp = ustrp - BY2WD*((nprogarg+nargv)+1);
-	bp = (char*)(uzero + ustrp + TSTKTOP - USTKTOP);
+	ustrp = utos - ROUND(strbytes, BY2EW);
+	uargp = ustrp - BY2EW*((nprogarg+nargv)+1);
+#ifdef NINEVX_HVF
+	uargp = ((uargp-8)&~15UL)+8;
+#endif
+	bp = (char*)(uzero + ustrp + estack - USTKTOP);
 	ep = bp + strbytes;
 	p = bp;
-	targp = (uint32*)(uzero + uargp + TSTKTOP - USTKTOP);
+	targp = (Execword*)(uzero + uargp + estack - USTKTOP);
 	
 	/* #! args are trusted */
 	for(i=0; i<nprogarg; i++){
@@ -420,11 +504,11 @@ sysexec(uint32 *arg)
 	/* the rest are not */
 	argp = arg[1];
 	for(i=0; i<nargv; i++){
-		uint32 a;
+		Execword a;
 		char *str;
 		
-		a = *(uint32*)uvalidaddr(argp, BY2WD, 0);
-		argp += BY2WD;
+		a = *(Execword*)uvalidaddr(argp, BY2EW, 0);
+		argp += BY2EW;
 		
 		str = uvalidaddr(a, 1, 0);
 		n = ((char*)vmemchr(str, 0, 0x7FFFFFFF) - str) + 1;
@@ -436,7 +520,7 @@ sysexec(uint32 *arg)
 		ustrp += n;
 	}
 
-	if(*(uint32*)uvalidaddr(argp, BY2WD, 0) != 0)
+	if(*(Execword*)uvalidaddr(argp, BY2EW, 0) != 0)
 		error(Echanged);	
 	*targp = 0;
 
@@ -503,12 +587,16 @@ sysexec(uint32 *arg)
 	/* attachimage returns a locked cache image */
 	Image *img;
 	Segment *ts;
+#ifdef NINEVX_HVF
+	img = attachimage(SG_TEXT|SG_RONLY, tc, Execbase, PGROUND(hdrsize+text)>>PGSHIFT);
+#else
 	img = attachimage(SG_TEXT|SG_RONLY, tc, UTZERO, (etext-UTZERO)>>PGSHIFT);
+#endif
 	ts = img->s;
 	up->seg[TSEG] = ts;
 	ts->flushme = 1;
 	ts->fstart = 0;
-	ts->flen = sizeof(Exec)+text;
+	ts->flen = hdrsize+text;
 	unlock(&img->ref.lk);
 
 	/* Data. Shared. */
@@ -535,7 +623,7 @@ sysexec(uint32 *arg)
 
 	s->base = USTKTOP-USTKSIZE;
 	s->top = USTKTOP;
-	relocateseg(s, USTKTOP-TSTKTOP);
+	relocateseg(s, USTKTOP-estack);
 
 	/*
 	 *  '/' processes are higher priority (hack to make /ip more responsive).
@@ -563,6 +651,15 @@ sysexec(uint32 *arg)
 	if(up->hang)
 		up->procctl = Proc_stopme;
 
+#ifndef NINEVX_HVF
+#undef	Execword
+#undef	Execbase
+#undef	Execalign
+#undef	Exectos
+#undef	BY2EW
+#undef	hdrsize
+#undef	estack
+#endif
 	return execregs(entry, USTKTOP - uargp, nprogarg+nargv);
 }
 
