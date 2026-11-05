@@ -1017,6 +1017,7 @@ setswapchan(Chan *c)
 
 extern Dev consdevtab;
 extern Dev hostfddevtab;
+extern Dev cmddevtab;
 extern Dev rootdevtab;
 extern Dev fsdevtab;
 extern Dev envdevtab;
@@ -1055,6 +1056,7 @@ Dev *devtab[] = {
 	&ramdevtab,
 	&mntloopdevtab,
 	&hostfddevtab,
+	&cmddevtab,
 	nil,
 };
 
@@ -1923,6 +1925,7 @@ ninevxboot(NinevxJob *list, unsigned count,
 	procinit0();
 	chandevreset();
 	makekprocdev(&fsdevtab);
+	makekprocdev(&cmddevtab);
 	p = newproc();
 	bootproc = p;
 	p->kp = 1;	/* Supervisor is pinned to cpu0 by hvfoncpu0. */

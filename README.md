@@ -122,6 +122,22 @@ bind '#Z/Users/luke/Documents/Notes' /usr/luke/Notes
 
 The mount point must exist. Guest programs get the same access to `#Z` as
 your macOS account, as in the original 9vx.
+
+The HVF build adds Inferno's command device `#C`, which the original 9vx
+does not have. `os` runs a macOS command with its standard input, output
+and error connected to the Plan 9 process, and exits with its status:
+
+```rc
+os ls -l
+os -d /Users/luke/Documents/Notes git status
+echo hello | os tr a-z A-Z
+```
+
+`-d` sets the macOS directory (default: the root); `-n` gives the command
+an empty standard input. `os` binds `#C` after `/`, adding `/cmd`, whose `clone`,
+`ctl`, `data`, `stderr`, `status` and `wait` files are those of Inferno's
+cmd(3). Closing the conversation, or interrupting `os`, kills the command's
+process group. Commands run with your macOS account's permissions.
 Closing the native window ends the guest session and reclaims its processes.
 The Cocoa main thread never enters the kernel: copied events go to the kernel
 owner, and immutable pixel snapshots return to Cocoa.

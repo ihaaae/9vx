@@ -4,7 +4,7 @@ VX = vx32/src
 KBUILD = kernel-build
 KFLAGS = -O2 -g -std=gnu99 -fblocks -fcommon -DNINEVX_HVF -D_XOPEN_SOURCE -D_DARWIN_C_SOURCE -I$(VX) -I$(VX)/9vx -I$(VX)/9vx/a -I$(KBUILD)
 KCORE = sysfile sysproc proc qlock pgrp chan devenv page segment fault fmt utf dev devcons devroot devdup devpipe devproc devsrv devmnt auth parse tokenize strecpy fcallfmt cleanname convD2M convM2D convS2M convM2S allocb qio bo eipfmt ipaux parseip classmask getfields devsd sdscsi part
-KOBJS = $(addprefix $(KBUILD)/,$(addsuffix .o,$(KCORE))) $(KBUILD)/kernel.o $(KBUILD)/hvf/tty.o $(KBUILD)/sched.o $(KBUILD)/time.o $(KBUILD)/kprocdev.o $(KBUILD)/devfs.o $(KBUILD)/devmntloop.o $(KBUILD)/label.o $(KBUILD)/devip.o $(KBUILD)/devip-posix.o $(KBUILD)/sdloop.o $(KBUILD)/devram.o
+KOBJS = $(addprefix $(KBUILD)/,$(addsuffix .o,$(KCORE))) $(KBUILD)/kernel.o $(KBUILD)/hvf/tty.o $(KBUILD)/hvf/devcmd.o $(KBUILD)/sched.o $(KBUILD)/time.o $(KBUILD)/kprocdev.o $(KBUILD)/devfs.o $(KBUILD)/devmntloop.o $(KBUILD)/label.o $(KBUILD)/devip.o $(KBUILD)/devip-posix.o $(KBUILD)/sdloop.o $(KBUILD)/devram.o
 KOBJS += $(KBUILD)/conf.o $(KBUILD)/stub.o
 DRAW = arith bytesperline chan computil defont drawrepl fmt icossin icossin2 rectclip rgb
 MEMDRAW = alloc arc cload cmap defont draw ellipse fillpoly line load poly string subfont unload
@@ -80,7 +80,7 @@ $(KBUILD)/app-test.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
 $(KBUILD)/label.o: $(VX)/9vx/hvf/label.S | $(KBUILD)
 	$(CC) -c $< -o $@
 
-hello.arm64: hello.c threadcheck.c netcheck.c syscallcheck.c boot.c abi.s build-guest.sh
+hello.arm64: hello.c threadcheck.c netcheck.c syscallcheck.c boot.c os.c abi.s build-guest.sh
 	sh build-guest.sh
 
 threadcheck.arm64: hello.arm64
@@ -95,6 +95,9 @@ syscallcheck.arm64: hello.arm64
 boot.arm64: hello.arm64
 	test -s $@ || sh build-guest.sh
 
+os.arm64: hello.arm64
+	test -s $@ || sh build-guest.sh
+
 test: probe run hello.arm64 threadcheck.arm64 netcheck.arm64 syscallcheck.arm64
 	./probe
 	python3 test_run.py
@@ -103,7 +106,7 @@ test-gui: run-ui-test
 	python3 test_gui.py
 
 .PHONY: app test-app
-app: run boot.arm64
+app: run boot.arm64 os.arm64
 	sh package-app.sh
 
 test-app: app run-ui-test

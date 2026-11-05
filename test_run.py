@@ -250,6 +250,7 @@ class RcTest(unittest.TestCase):
         shutil.copy2(HERE / "hello.arm64", self.root / "bin/hello")
         shutil.copy2(HERE / "netcheck.arm64", self.root / "bin/netcheck")
         shutil.copy2(HERE / "syscallcheck.arm64", self.root / "bin/syscallcheck")
+        shutil.copy2(HERE / "os.arm64", self.root / "bin/os")
 
     def rc(self, command, options=()):
         result = subprocess.run(
@@ -269,6 +270,21 @@ class RcTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"0x0000000000012345", result.stdout)
         self.assertIn(b"debug target resumed: 7654321", result.stdout)
+
+    def test_host_commands_through_devcmd(self):
+        host = (self.root / "tmp").resolve()
+        result = self.rc(
+            "echo 'a b' | os tr a-z A-Z; "
+            f"os -n -d {host} sh -c 'pwd; echo to-stderr >&2; exit 4'; echo status $status; "
+            f"os -n -d {host} sh -c 'echo $$ >pid; exec sleep 30' & sleep 1; "
+            "echo kill >/proc/$apid/note; wait; echo killed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, re.escape(f"A B\n{host}\n".encode()) +
+                         rb"status os \d+: exit: 4\nkilled\n$")
+        self.assertIn(b"to-stderr\n", result.stderr)
+        pid = int((host / "pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
     def test_original_console_devices_and_safe_controls(self):
         result = self.rc(
