@@ -96,6 +96,78 @@ tailkmesg(char *a, int n)
 	uartecho(buf, n);	// Plan 9 VX
 .
 1
+/"authsrv.h"/a
+
+#ifdef NINEVX_HVF
+extern long hvfconsread(void*, long);
+extern void hvfconsraw(int);
+extern void hvfuartputs(char*, int, int);
+#endif
+.
+1
+/^	uartputs(str, n);/c
+#ifdef NINEVX_HVF
+	hvfuartputs(str, n, usewrite);
+#else
+	uartputs(str, n);
+#endif
+.
+1
+/restoretty(); exit(0);/c
+#ifdef NINEVX_HVF
+			reboot(nil, nil, 0);
+#else
+			restoretty(); exit(0);
+#endif
+.
+1
+/if(decref(\&kbd.ctl) == 0)/a
+#ifdef NINEVX_HVF
+			{
+				kbd.raw = 0;
+				hvfconsraw(0);
+			}
+#else
+.
++a
+#endif
+.
+1
+/consread(Chan/
+/case Qcons:/a
+#ifdef NINEVX_HVF
+		/* Host terminals retain their configured erase and transient EOF. */
+		if(!conf.monitor)
+			return hvfconsread(buf, n);
+#endif
+.
+1
+/if(strncmp(a, "rawon", 5) == 0)/a
+#ifdef NINEVX_HVF
+				hvfconsraw(1);
+#endif
+.
+/else if(strncmp(a, "rawoff", 6) == 0)/a
+#ifdef NINEVX_HVF
+				hvfconsraw(0);
+#endif
+.
+1
+/case CMpanic:/a
+#ifdef NINEVX_HVF
+			error("guest panic control disabled");
+#else
+.
+/panic("\/dev\/reboot");/a
+#endif
+.
+1
+/if(strncmp(buf, "start", 5) == 0)/a
+#ifdef NINEVX_HVF
+			error("swap disabled");
+#endif
+.
+1
 /static long order =/i
 #ifndef NINEVX_HVF
 .
@@ -146,10 +218,24 @@ tailkmesg(char *a, int n)
 #endif
 .
 1
+/extern char configfile\[\];/c
+#ifdef NINEVX_HVF
+	extern char *configfile;
+#else
+	extern char configfile[];
+#endif
+.
+1
 /if(n < sizeof(vlong)+sizeof(long))/c
 #ifdef NINEVX_HVF
 		if(n < sizeof(vlong)+4)
 #else
 		if(n < sizeof(vlong)+sizeof(long))
+#endif
+.
+1
+/qwrite(kbdq, \&ch, 1);/i
+#ifdef NINEVX_HVF
+				if(conf.monitor)
 #endif
 .

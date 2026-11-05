@@ -7,6 +7,12 @@
 
 #include	"authsrv.h"
 
+#ifdef NINEVX_HVF
+extern long hvfconsread(void*, long);
+extern void hvfconsraw(int);
+extern void hvfuartputs(char*, int, int);
+#endif
+
 void	(*consdebug)(void) = nil;
 void	(*screenputs)(char*, int) = nil;
 
@@ -171,7 +177,11 @@ putstrn0(char *str, int n, int usewrite)
 	}else if(screenputs != nil)
 		screenputs(str, n);
 
+#ifdef NINEVX_HVF
+	hvfuartputs(str, n, usewrite);
+#else
 	uartputs(str, n);
+#endif
 #if 0 // Plan 9 VX
 	if(serialoq == nil){
 		uartputs(str, n);
@@ -483,7 +493,11 @@ echo(char *buf, int n)
 			killbig("^t ^t k");
 			return;
 		case 'r':
+#ifdef NINEVX_HVF
+			reboot(nil, nil, 0);
+#else
 			restoretty(); exit(0);
+#endif
 			return;
 		}
 	}
@@ -746,7 +760,14 @@ consclose(Chan *c)
 	case Qconsctl:
 		if(c->flag&COPEN){
 			if(decref(&kbd.ctl) == 0)
+#ifdef NINEVX_HVF
+			{
 				kbd.raw = 0;
+				hvfconsraw(0);
+			}
+#else
+				kbd.raw = 0;
+#endif
 		}
 		break;
 
@@ -769,7 +790,11 @@ consread(Chan *c, void *buf, long n, vlong off)
 	char tmp[256];		/* must be >= 18*NUMSIZE (Qswap) */
 	int i, k, id, send;
 	vlong offset = off;
+#ifdef NINEVX_HVF
+	extern char *configfile;
+#else
 	extern char configfile[];
+#endif
 
 	if(n <= 0)
 		return n;
@@ -779,6 +804,11 @@ consread(Chan *c, void *buf, long n, vlong off)
 		return devdirread(c, buf, n, consdir, nelem(consdir), devgen);
 
 	case Qcons:
+#ifdef NINEVX_HVF
+		/* Host terminals retain their configured erase and transient EOF. */
+		if(!conf.monitor)
+			return hvfconsread(buf, n);
+#endif
 		qlock(&kbd.lk);
 		if(waserror()) {
 			qunlock(&kbd.lk);
@@ -1017,11 +1047,20 @@ conswrite(Chan *c, void *va, long n, vlong off)
 		buf[n] = 0;
 		for(a = buf; a;){
 			if(strncmp(a, "rawon", 5) == 0){
+#ifdef NINEVX_HVF
+				hvfconsraw(1);
+#endif
 				kbd.raw = 1;
 				/* clumsy hack - wake up reader */
 				ch = 0;
+#ifdef NINEVX_HVF
+				if(conf.monitor)
+#endif
 				qwrite(kbdq, &ch, 1);			
 			} else if(strncmp(a, "rawoff", 6) == 0){
+#ifdef NINEVX_HVF
+				hvfconsraw(0);
+#endif
 				kbd.raw = 0;
 			} else if(strncmp(a, "ctlpon", 6) == 0){
 				kbd.ctlpoff = 0;
@@ -1077,8 +1116,12 @@ conswrite(Chan *c, void *va, long n, vlong off)
 			rebootcmd(cb->nf-1, cb->f+1);
 			break;
 		case CMpanic:
+#ifdef NINEVX_HVF
+			error("guest panic control disabled");
+#else
 			*(ulong*)0=0;
 			panic("/dev/reboot");
+#endif
 		}
 		poperror();
 		free(cb);
@@ -1105,6 +1148,9 @@ conswrite(Chan *c, void *va, long n, vlong off)
 		buf[n] = 0;
 		/* start a pager if not already started */
 		if(strncmp(buf, "start", 5) == 0){
+#ifdef NINEVX_HVF
+			error("swap disabled");
+#endif
 			kickpager();
 			break;
 		}
