@@ -1,13 +1,70 @@
 CC = clang
 CFLAGS = -Wall -Wextra -Werror -O2 -g
 VX = vx32/src
+KBUILD = kernel-build
+KFLAGS = -O2 -g -std=gnu99 -fblocks -fcommon -DNINEVX_HVF -D_XOPEN_SOURCE -D_DARWIN_C_SOURCE -I$(VX) -I$(VX)/9vx -I$(VX)/9vx/a -I$(KBUILD)
+KCORE = sysfile sysproc proc qlock pgrp chan devenv page segment fault fmt utf dev devcons devroot devdup devpipe devproc devsrv devmnt auth parse tokenize strecpy fcallfmt cleanname convD2M convM2D convS2M convM2S allocb qio bo eipfmt ipaux parseip classmask getfields devsd sdscsi part
+KOBJS = $(addprefix $(KBUILD)/,$(addsuffix .o,$(KCORE))) $(KBUILD)/kernel.o $(KBUILD)/hvf/tty.o $(KBUILD)/sched.o $(KBUILD)/time.o $(KBUILD)/kprocdev.o $(KBUILD)/devfs.o $(KBUILD)/devmntloop.o $(KBUILD)/label.o $(KBUILD)/devip.o $(KBUILD)/devip-posix.o $(KBUILD)/sdloop.o $(KBUILD)/devram.o
+KOBJS += $(KBUILD)/conf.o $(KBUILD)/stub.o
+DRAW = arith bytesperline chan computil defont drawrepl fmt icossin icossin2 rectclip rgb
+MEMDRAW = alloc arc cload cmap defont draw ellipse fillpoly line load poly string subfont unload
+MEMLAYER = draw lalloc layerop ldelete lhide line load lorigin lsetrefresh ltofront ltorear unload
+GOBJS = $(addprefix $(KBUILD)/libdraw/,$(addsuffix .o,$(DRAW))) $(addprefix $(KBUILD)/libmemdraw/,$(addsuffix .o,$(MEMDRAW))) $(addprefix $(KBUILD)/libmemlayer/,$(addsuffix .o,$(MEMLAYER))) $(KBUILD)/devdraw.o $(KBUILD)/devmouse.o $(KBUILD)/osx/draw.o $(KBUILD)/hvf/screen.o $(KBUILD)/ui.o
+KHEADERS = $(wildcard $(VX)/9vx/a/*.h) $(VX)/9vx/u.h $(VX)/9vx/unix.h $(VX)/9vx/hvf/kernel.h $(VX)/9vx/hvf/hostio.h $(VX)/9vx/screen.h
+VXOBJS = $(KBUILD)/vxarm.o $(KBUILD)/vxarm-bridge.o
+RUN = $(VX)/9vx/hvf/main.c
 
 .PHONY: all clean
-all: probe
+all: probe run
 
 probe: probe.c $(VX)/libvx32/arm64-bridge.S entitlements.plist
 	$(CC) $(CFLAGS) -framework Hypervisor -pthread probe.c $(VX)/libvx32/arm64-bridge.S -o $@
 	codesign --force --sign - --entitlements entitlements.plist $@
+
+run: $(RUN) $(VX)/libvx32/arm64.h entitlements.plist $(KOBJS) $(GOBJS) $(VXOBJS)
+	$(CC) $(CFLAGS) -framework Hypervisor -framework Cocoa -Wl,-dead_strip $(RUN) $(KOBJS) $(GOBJS) $(VXOBJS) -o $@
+	codesign --force --sign - --entitlements entitlements.plist $@
+
+$(KBUILD)/vxarm.o: $(VX)/libvx32/arm64.c $(VX)/libvx32/arm64.h | $(KBUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KBUILD)/vxarm-bridge.o: $(VX)/libvx32/arm64-bridge.S | $(KBUILD)
+	$(CC) -c $< -o $@
+
+$(KBUILD):
+	mkdir -p $@
+
+$(KBUILD)/%.o: $(VX)/9vx/a/%.c $(KHEADERS) $(KBUILD)/errstr.h | $(KBUILD)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+$(KBUILD)/errstr.h: $(VX)/9vx/a/error.h | $(KBUILD)
+	sed 's/extern //; s!;.*/\* ! = "!; s! \*/!";!' $< > $@
+
+$(KBUILD)/stub.o: $(KBUILD)/kerndate.h
+
+$(KBUILD)/kerndate.h: | $(KBUILD)
+	echo 'ulong kerndate =' `date +%s` ';' >$@
+
+$(KBUILD)/kernel.o: $(VX)/9vx/hvf/kernel.c $(KHEADERS) $(KBUILD)/errstr.h
+	$(CC) $(KFLAGS) -Wall -Wextra -Werror -c $< -o $@
+
+$(KBUILD)/devfs.o: $(VX)/9vx/devfs-posix.c $(KHEADERS)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+$(KBUILD)/devmntloop.o: $(VX)/9vx/devmntloop.c $(KHEADERS)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+$(KBUILD)/devip.o $(KBUILD)/devip-posix.o: $(VX)/9vx/devip.h
+
+$(KBUILD)/%.o: $(VX)/9vx/%.c $(KHEADERS) $(VX)/9vx/hvf/ui.h
+	mkdir -p $(dir $@)
+	$(CC) $(KFLAGS) -c $< -o $@
+
+$(KBUILD)/ui.o: $(VX)/9vx/hvf/ui.m $(VX)/9vx/hvf/ui.h
+	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
+
+$(KBUILD)/label.o: $(VX)/9vx/hvf/label.S | $(KBUILD)
+	$(CC) -c $< -o $@
 
 hello.arm64: hello.c threadcheck.c netcheck.c syscallcheck.c boot.c abi.s build-guest.sh
 	sh build-guest.sh
@@ -25,5 +82,5 @@ boot.arm64: hello.arm64
 	test -s $@ || sh build-guest.sh
 
 clean:
-	rm -f probe
-	rm -rf probe.dSYM
+	rm -f probe run run-ui-test
+	rm -rf probe.dSYM run.dSYM run-ui-test.dSYM $(KBUILD)

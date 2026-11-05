@@ -1,7 +1,7 @@
 
 #define	WANT_M
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && !defined(NINEVX_HVF)
 #define __DARWIN_UNIX03 0
 #endif
 
@@ -135,7 +135,9 @@ splx(int s)
 
 /*
  * Floating point.
+ * HVF keeps guest FP/SIMD state in the VX CPU context (hvf/kernel.c).
  */
+#ifndef NINEVX_HVF
 void
 fpoff(void)
 {
@@ -218,6 +220,7 @@ fpstatus(void)
 	asm volatile("fstsw %%ax\n" : "=a" (x));
 	return x;
 }
+#endif
 
 
 /*
@@ -275,7 +278,9 @@ tas(void *x)
 {
 	int     v;
 
-#ifdef i386
+#if defined(NINEVX_HVF)
+	v = __atomic_exchange_n((uint32*)x, 1, __ATOMIC_ACQUIRE);
+#elif defined(i386)
 	__asm__(	"movl   $1, %%eax\n\t"
 			"xchgl  %%eax,(%%ecx)"
 			: "=a" (v)
@@ -348,7 +353,12 @@ unlock(Lock *l)
 	l->m_ = nil;
 	if(up)
 		up->nlocks.ref--;
+#ifdef NINEVX_HVF
+	/* Kernel threads run in parallel on ARM64: publish the critical section. */
+	__atomic_store_n(&l->key, 0, __ATOMIC_RELEASE);
+#else
 	l->key = 0;
+#endif
 }
 
 int
@@ -379,6 +389,9 @@ ilock(Lock *lk)
 	s = splhi();
 	lock(lk);
 	lk->sr = s;
+#ifdef NINEVX_HVF
+	m->ilockdepth++;	/* lets sched() catch a sleep while ilocked */
+#endif
 }
 
 void
@@ -387,6 +400,9 @@ iunlock(Lock *lk)
 	int s;
 	
 	s = lk->sr;
+#ifdef NINEVX_HVF
+	m->ilockdepth--;
+#endif
 	unlock(lk);
 	splx(s);
 }
@@ -400,7 +416,12 @@ iunlock(Lock *lk)
 ulong
 getcallerpc(void *v)
 {
+#ifdef NINEVX_HVF
+	USED(v);
+	return (ulong)__builtin_return_address(0);
+#else
 	return ((ulong*)v)[-1];
+#endif
 }
 
 static int randfd = -1;
@@ -426,6 +447,7 @@ randomread(void *v, ulong n)
 
 int cpuserver = 0;
 
+#ifndef NINEVX_HVF	/* hvf/kernel.c: reboot syncs loop images, then halts the session */
 void
 rebootcmd(int argc, char **argv)
 {
@@ -438,10 +460,17 @@ rebootcmd(int argc, char **argv)
 	exit(0);
 	error(Egreg);
 }
+#endif
 
 void
 labelinit(Label *l, ulong pc, ulong sp)
 {
+#ifdef NINEVX_HVF
+	/* ARM64: gotolabel returns through x30 on a 16-byte aligned stack. */
+	memset(l, 0, sizeof *l);
+	l->regs[11] = pc;
+	l->sp = sp & ~15UL;
+#else
 	assert(l);
 	setlabel(l);
 	l->pc = pc;
@@ -457,6 +486,7 @@ labelinit(Label *l, ulong pc, ulong sp)
 	sp -= 8;	// trial and error on OS X
 	l->sp = sp;
 //iprint("labelinit %p %p\n", pc, sp);
+#endif
 }
 
 void
@@ -485,12 +515,14 @@ delay(int x)
 	// no
 }
 
+#ifndef NINEVX_HVF
 void
 reboot(void *entry, void *code, ulong size)
 {
 	restoretty(); exit(0);
 	error(Egreg);
 }
+#endif
 
 void
 countpagerefs(ulong *ref, int print)
@@ -553,6 +585,10 @@ panic(char *fmt, ...)
 	buf[n] = '\n';
 	write(2, buf, n+1);
 	restoretty();
+#ifdef NINEVX_HVF
+	/* The launcher's exit status must show the failure. */
+	abort();
+#else
 	if(doabort){
 #ifdef __APPLE__
 		fprint(2, "sleeping, so you can attach gdb to pid %d\n", (int)getpid());
@@ -565,6 +601,7 @@ panic(char *fmt, ...)
 #endif
 	}
 	exit(0);
+#endif
 }
 
 /*
