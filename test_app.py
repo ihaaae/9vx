@@ -1,0 +1,163 @@
+"""Bundled launch, persistent root, native exit and HJFS shutdown contracts."""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+from test_run import HERE
+
+ART = HERE / ".amp/in/artifacts"
+
+
+def wait_for(check, timeout=15):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if check():
+            return
+        time.sleep(.05)
+    raise AssertionError("desktop operation timed out")
+
+
+class DesktopTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=HERE / ".amp/in")
+        self.addCleanup(temp.cleanup)
+        self.temp = pathlib.Path(temp.name)
+        self.app = self.temp / "Moved App.app"
+        shutil.copytree(HERE / "dist/9vx.app", self.app)
+        self.exe = self.app / "Contents/MacOS/9vx"
+        shutil.copy2(HERE / "run-ui-test", self.exe)
+        subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements",
+                        str(HERE / "entitlements.plist"), str(self.app)], check=True,
+                       capture_output=True)
+        self.control = self.temp / "command"
+        self.data = self.temp / "data/9vx ARM64"
+        self.root = self.data / "root"
+        self.log = self.data / "session.log"
+        self.env = dict(os.environ, NINEVX_UI_TEST=str(self.control),
+                        NINEVX_APP_DATA=str(self.temp / "data"))
+        self.process = None
+        self.addCleanup(self.cleanup_process)
+
+    def cleanup_process(self):
+        if self.process and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        if self.log.exists():
+            shutil.copy2(self.log, ART / (self._testMethodName + ".log"))
+
+    def launch(self, finder=False):
+        self.control.unlink(missing_ok=True)
+        if finder:
+            # LaunchServices, the same launch mechanism Finder uses, no shell.
+            args = ["open", "-n", "-W", "-g", "--env", "NINEVX_UI_TEST="+str(self.control),
+                    "--env", "NINEVX_APP_DATA="+str(self.temp / "data"), str(self.app)]
+        else:
+            args = [str(self.exe)]
+        self.process = subprocess.Popen(args, cwd="/", env=self.env,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL)
+        wait_for(lambda: self.root.exists())
+        wait_for(lambda: self.command(state=True)["width"] > 0)
+
+    def command(self, **value):
+        done = self.control.with_suffix(".done")
+        done.unlink(missing_ok=True)
+        pending = self.control.with_suffix(".pending")
+        pending.write_text(json.dumps(value))
+        pending.rename(self.control)
+        wait_for(done.exists)
+        return json.loads(done.read_text())
+
+    def finish(self, quit=False):
+        self.command(**({"quit": True} if quit else {"close": True}))
+        self.assertEqual(self.process.wait(timeout=20), 0)
+        trace = self.log.read_text()
+        self.assertIn("guest shutdown acknowledged; writable images synced", trace)
+        self.assertIn("pages 16384/16384 free", trace)
+        self.assertNotIn("9vx panic", trace)
+
+    def test_bundle_finder_launch_cancel_quit_and_persistent_root(self):
+        self.launch(finder=True)
+        wait_for(lambda: "/lib/font/bit/vga/" in self.log.read_text())
+        time.sleep(1)
+        self.command(capture=str(ART / "app-desktop.png"))
+        second = subprocess.run([str(self.exe)], cwd="/", env=self.env,
+                                capture_output=True, timeout=5)
+        self.assertEqual(second.returncode, 1)
+        self.assertIn(b"Another 9vx session", second.stderr)
+        self.command(prompt=True)
+        wait_for(lambda: self.command(lifecycle=True)["confirming"])
+        self.assertEqual(self.command(lifecycle=True)["buttons"], ["Cancel", "Shut Down"])
+        self.command(answer=1000)  # Native Cancel result.
+        wait_for(lambda: not self.command(lifecycle=True)["confirming"])
+        self.assertFalse(self.command(lifecycle=True)["closing"])
+        marker = self.root / "usr/glenda/keep.txt"
+        marker.write_text("persistent personal data\n")
+        self.finish(quit=True)
+        self.launch()
+        self.assertEqual(marker.read_text(), "persistent personal data\n")
+        self.command(prompt=True)
+        self.command(answer=1001)  # Native Shut Down button, not a forced exit.
+        self.assertEqual(self.process.wait(timeout=20), 0)
+        self.assertEqual(self.log.read_text().count("guest shutdown acknowledged"), 2)
+
+    def test_shutdown_failure_keeps_session_alive(self):
+        self.data.mkdir(parents=True)
+        # Remove just the published control endpoint, not the underlying root.
+        (self.data / "plan9.ini").write_text(
+            "initarg=rm /srv/power; echo ready >/tmp/ready; sleep 1000\n")
+        self.launch()
+        wait_for(lambda: (self.root / "tmp/ready").exists())
+        self.command(close=True)
+        wait_for(lambda: "shutdown failed" in self.command(lifecycle=True)["title"])
+        self.assertIsNone(self.process.poll())
+        self.assertNotIn("guest shutdown acknowledged", self.log.read_text())
+        # The negative case deliberately has no functioning shutdown endpoint.
+
+    def test_hjfs_window_close_flushes_and_reopens_saved_data(self):
+        self.data.mkdir(parents=True)
+        shutil.copytree(self.app / "Contents/Resources/root", self.root)
+        image = self.root / "tmp/boot.img"
+        with image.open("wb") as f:
+            f.truncate(32*1024*1024)
+        directories = ("arm64 arm64/bin rc rc/bin rc/lib lib usr usr/glenda usr/glenda/lib "
+                       "tmp mnt mnt/temp adm adm/timezone dev env fd proc srv net root boot").split()
+        files = ["arm64/init", "rc/lib/rcmain", "rc/bin/termrc", "lib/namespace",
+                 "adm/timezone/local", "usr/glenda/lib/profile"]
+        files += ["arm64/bin/"+s for s in ("rc", "echo", "cat", "mount", "test", "sleep")]
+        commands = ["hjfs -r -S -m 8 -n bootfs -f /tmp/boot.img",
+                    "mount -c /srv/bootfs /mnt/temp"]
+        commands += [f"mkdir /mnt/temp/{d}" for d in directories]
+        commands += [f"cp /{f} /mnt/temp/{f}" for f in files]
+        commands += ["echo halt >>/srv/bootfs.cmd", "while(test -e /srv/bootfs.cmd) sleep 1",
+                     "echo image-ready"]
+        result = subprocess.run([str(HERE / "run"), "-u", "glenda", "--root", str(self.root),
+                                 str(self.root / "bin/rc"), "-c", "; ".join(commands)],
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ini = self.data / "plan9.ini"
+        ini.write_text("user=glenda\nbootmethod=hjfs\nbootdisk=#Z/tmp/boot.img\n"
+                       "initarg=echo last-write-7381 >/tmp/persist; "
+                       "echo ready >'#Z/tmp/ready'; sleep 1000\n")
+        self.launch()
+        wait_for(lambda: (self.root / "tmp/ready").exists())
+        self.finish()
+        trace = self.log.read_text()
+        self.assertLess(trace.index("hjfs: ending"), trace.index("guest shutdown acknowledged"))
+        ini.write_text("user=glenda\nbootmethod=hjfs\nbootdisk=#Z/tmp/boot.img\n"
+                       "initarg=cat /tmp/persist >'#Z/tmp/readback'; sleep 1000\n")
+        self.launch()
+        wait_for(lambda: (self.root / "tmp/readback").exists() and
+                 (self.root / "tmp/readback").read_text() == "last-write-7381\n")
+        self.assertEqual((self.root / "tmp/readback").read_text(), "last-write-7381\n")
+        self.assertFalse((self.root / "tmp/persist").exists())
+        self.finish(quit=True)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

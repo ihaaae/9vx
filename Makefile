@@ -15,7 +15,7 @@ VXOBJS = $(KBUILD)/vxarm.o $(KBUILD)/vxarm-bridge.o
 RUN = $(VX)/9vx/hvf/main.c
 GOBJS += $(KBUILD)/app.o
 
-.PHONY: all clean
+.PHONY: all test test-gui clean
 all: probe run
 
 probe: probe.c $(VX)/libvx32/arm64-bridge.S entitlements.plist
@@ -24,6 +24,10 @@ probe: probe.c $(VX)/libvx32/arm64-bridge.S entitlements.plist
 
 run: $(RUN) $(VX)/libvx32/arm64.h entitlements.plist $(KOBJS) $(GOBJS) $(VXOBJS)
 	$(CC) $(CFLAGS) -framework Hypervisor -framework Cocoa -Wl,-dead_strip $(RUN) $(KOBJS) $(GOBJS) $(VXOBJS) -o $@
+	codesign --force --sign - --entitlements entitlements.plist $@
+
+run-ui-test: $(RUN) $(VX)/libvx32/arm64.h entitlements.plist $(KOBJS) $(GOBJS) $(KBUILD)/ui-test.o $(KBUILD)/app-test.o $(VXOBJS)
+	$(CC) $(CFLAGS) -framework Hypervisor -framework Cocoa -Wl,-dead_strip $(RUN) $(KOBJS) $(filter-out $(KBUILD)/ui.o $(KBUILD)/app.o,$(GOBJS)) $(KBUILD)/ui-test.o $(KBUILD)/app-test.o $(VXOBJS) -o $@
 	codesign --force --sign - --entitlements entitlements.plist $@
 
 $(KBUILD)/vxarm.o: $(VX)/libvx32/arm64.c $(VX)/libvx32/arm64.h | $(KBUILD)
@@ -64,8 +68,14 @@ $(KBUILD)/%.o: $(VX)/9vx/%.c $(KHEADERS) $(VX)/9vx/hvf/ui.h
 $(KBUILD)/ui.o: $(VX)/9vx/hvf/ui.m $(VX)/9vx/hvf/ui.h
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
 
+$(KBUILD)/ui-test.o: $(VX)/9vx/hvf/ui.m $(VX)/9vx/hvf/ui.h
+	$(CC) $(CFLAGS) -fobjc-arc -DNINEVX_UI_TEST -c $< -o $@
+
 $(KBUILD)/app.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
+
+$(KBUILD)/app-test.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
+	$(CC) $(CFLAGS) -fobjc-arc -DNINEVX_UI_TEST -c $< -o $@
 
 $(KBUILD)/label.o: $(VX)/9vx/hvf/label.S | $(KBUILD)
 	$(CC) -c $< -o $@
@@ -85,9 +95,19 @@ syscallcheck.arm64: hello.arm64
 boot.arm64: hello.arm64
 	test -s $@ || sh build-guest.sh
 
-.PHONY: app
+test: probe run hello.arm64 threadcheck.arm64 netcheck.arm64 syscallcheck.arm64
+	./probe
+	python3 test_run.py
+
+test-gui: run-ui-test
+	python3 test_gui.py
+
+.PHONY: app test-app
 app: run boot.arm64
 	sh package-app.sh
+
+test-app: app run-ui-test
+	python3 test_app.py
 
 clean:
 	rm -f probe run run-ui-test
