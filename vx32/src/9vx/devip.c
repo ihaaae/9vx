@@ -15,7 +15,11 @@ void	csclose(Chan*);
 long	csread(Chan*, void*, long, vlong);
 long	cswrite(Chan*, void*, long, vlong);
 
+#ifdef NINEVX_HVF
+static int csremoved; /* Use the host resolver; no separate ndb/cs is needed. */
+#else
 static int csremoved = 1;	/* was nice while it lasted... */
+#endif
 
 void osipinit(void);
 
@@ -367,6 +371,9 @@ ipclose(Chan *c)
 		cc->lport = 0;
 		cc->rport = 0;
 		close(cc->sfd);
+#ifdef NINEVX_HVF
+		cc->sfd = -1;
+#endif
 		break;
 	}
 }
@@ -429,7 +436,11 @@ ipread(Chan *ch, void *a, long n, vlong offset)
 			oserrstr();
 			nexterror();
 		}
+#ifdef NINEVX_HVF
+		if(r == 0 && c->p->stype == S_TCP && ++c->eof > 3)
+#else
 		if(r == 0 && ++c->eof > 3)
+#endif
 			error(Ehungup);
 		return r;
 	}
@@ -444,13 +455,18 @@ setladdr(Conv *c)
 static void
 setlport(Conv *c)
 {
+#ifndef NINEVX_HVF
 	if(c->restricted == 0 && c->lport == 0)
 		return;
 
+#endif
 	if(c->sfd == -1)
 		c->sfd = so_socket(c->p->stype, c->laddr);
 
 	so_bind(c->sfd, c->restricted, c->lport, c->laddr);
+#ifdef NINEVX_HVF
+	setladdr(c);
+#endif
 }
 
 static void
@@ -466,7 +482,12 @@ setladdrport(Conv *c, char *str)
 	}
 	else {
 		*p++ = 0;
+#ifdef NINEVX_HVF
+		if(parseip(addr, str) == -1)
+			error("invalid local address");
+#else
 		parseip(addr, str);
+#endif
 		ipmove(c->laddr, addr);
 	}
 	if(*p == '*')
@@ -487,7 +508,12 @@ setraddrport(Conv *c, char *str)
 	if(p == 0)
 		return "malformed address";
 	*p++ = 0;
+#ifdef NINEVX_HVF
+	if(parseip(addr, str) == -1)
+		return "invalid remote address";
+#else
 	parseip(addr, str);
+#endif
 	ipmove(c->raddr, addr);
 	c->rport = atoi(p);
 	p = strchr(p, '!');
@@ -521,6 +547,10 @@ ipwrite(Chan *ch, void *a, long n, vlong offset)
 		buf[n] = '\0';
 
 		nf = tokenize(buf, fields, 3);
+#ifdef NINEVX_HVF
+		if(nf == 0)
+			error("empty control message");
+#endif
 		if(strcmp(fields[0], "connect") == 0){
 			switch(nf) {
 			default:
@@ -535,6 +565,10 @@ ipwrite(Chan *ch, void *a, long n, vlong offset)
 				if(p != 0)
 					error(p);
 				c->lport = atoi(fields[2]);
+#ifdef NINEVX_HVF
+				if(isv4(c->raddr))
+					parseip(c->laddr, "0.0.0.0");
+#endif
 				setlport(c);
 				break;
 			}
@@ -553,7 +587,10 @@ ipwrite(Chan *ch, void *a, long n, vlong offset)
 				setladdrport(c, fields[1]);
 				break;
 			}
-			so_listen(c->sfd);
+#ifdef NINEVX_HVF
+			if(c->p->stype == S_TCP)
+#endif
+				so_listen(c->sfd);
 			c->state = "Announced";
 			return n;
 		}
@@ -568,6 +605,13 @@ ipwrite(Chan *ch, void *a, long n, vlong offset)
 			setlport(c);
 			return n;
 		}
+#ifdef NINEVX_HVF
+		if(strcmp(fields[0], "hangup") == 0 && nf == 1){
+			so_shutdown(c->sfd);
+			c->state = "Hungup";
+			return n;
+		}
+#endif
 		error("bad control message");
 	case Qdata:
 		x = &proto[PROTO(ch->qid)];
@@ -816,7 +860,9 @@ lookupport(char *s, char **pproto)
 		if(strcmp(proto, "tcp") != 0 && strcmp(proto, "udp") != 0)
 			return 0;
 		if(so_getservbyname(s, proto, buf) >= 0){
+#ifndef NINEVX_HVF
 			*pproto = "tcp";
+#endif
 			return atoi(buf);
 		}
 	}
@@ -872,13 +918,28 @@ cswrite(Chan *c, void *a, long n, vlong offset)
 		nf = getfields(s, f, nelem(f), 0, "!");
 		if(nf != 3)
 			error("bad syntax");
+#ifdef NINEVX_HVF
+		if(strcmp(f[0], "net") == 0)
+			f[0] = "tcp";
+		if(strcmp(f[0], "tcp") != 0 && strcmp(f[0], "udp") != 0)
+			error("unsupported network protocol");
 
+		port = lookupport(f[2], &f[0]);
+		if((port <= 0 && strcmp(f[2], "*") != 0) || port > 65535)
+			error("no translation for port found");
+
+		if(strcmp(f[1], "*") == 0)
+			ipzero(ip);
+		else if(lookuphost(f[1], ip) < 0)
+			error("no translation for host found");
+#else
 		port = lookupport(f[2], &f[0]);
 		if(port <= 0)
 			error("no translation for port found");
 
 		if(lookuphost(f[1], ip) < 0)
 			error("no translation for host found");
+#endif
 		snprint(ns, 128, "/net/%s/clone %I!%d", f[0], ip, port);
 	}else{
 		/* dns */
@@ -886,7 +947,11 @@ cswrite(Chan *c, void *a, long n, vlong offset)
 		if(s[0] == '!')
 			bang = 1;
 		nf = tokenize(s+bang, f, nelem(f));
+#ifdef NINEVX_HVF
+		if(nf < 1 || nf > 2)
+#else
 		if(nf > 2)
+#endif
 			error("bad syntax");
 		if(nf > 1 && strcmp(f[1], "ip") != 0)
 			error("can only lookup ip addresses");

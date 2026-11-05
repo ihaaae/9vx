@@ -16,4 +16,8 @@ int		so_getservbyname(char*, char*, char*);
 int		so_gethostbyname(char*, char**, int);
 
 char*	hostlookup(char*);
+#ifdef NINEVX_HVF
+void hvfwaitfd(int, int);
+void so_shutdown(int);
+#endif
 
