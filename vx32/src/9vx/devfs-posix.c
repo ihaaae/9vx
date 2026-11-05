@@ -561,6 +561,20 @@ fsclose(Chan *c)
 
 static long fsdirread(Chan*, uchar*, long, vlong);
 
+#ifdef NINEVX_HVF
+void
+fsflush(Chan *c)
+{
+	UnixFd *ufd;
+	int fd;
+
+	ufd = c->aux;
+	fd = ufd->fd;
+	if(HOSTIO(fsync(fd)) < 0)
+		oserror();
+}
+#endif
+
 static long
 fsread(Chan *c, void *va, long n, vlong offset)
 {

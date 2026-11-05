@@ -35,6 +35,48 @@ static	Ctlr	*ctlrtail;
 
 SDifc sdloopifc;
 
+#ifdef NINEVX_HVF
+/*
+ * Called after the guest filesystem has acknowledged halt, before teardown.
+ * Only host files (#Z) need an fsync.  Writes to an image on any other
+ * device, such as a file on a mounted 9P server, have already been
+ * delivered to that device, which is responsible for keeping them.
+ */
+void
+loopflush(void)
+{
+	extern void fsflush(Chan*);
+	extern Dev fsdevtab;
+	Ctlr *c;
+	Chan **channels;
+	int count = 0, n = 0;
+	/* fsync yields to other procs. Pin channels, not controller pointers. */
+	lock(&ctlrlock);
+	for(c = ctlrhead; c != nil; c = c->next) count++;
+	channels = malloc((count+1)*sizeof(*channels));
+	if(channels == nil){
+		unlock(&ctlrlock);
+		error(Enomem);
+	}
+	for(c = ctlrhead; c != nil; c = c->next){
+		if(c->mode == ORDWR && c->c != nil && devtab[c->c->type] == &fsdevtab){
+			channels[n++] = c->c;
+			incref(&c->c->ref);
+		}
+	}
+	unlock(&ctlrlock);
+	if(waserror()){
+		for(int i = 0; i < n; i++) cclose(channels[i]);
+		free(channels);
+		nexterror();
+	}
+	for(int i = 0; i < n; i++) fsflush(channels[i]);
+	poperror();
+	for(int i = 0; i < n; i++) cclose(channels[i]);
+	free(channels);
+}
+#endif
+
 static void
 loopopen(Ctlr *c)
 {

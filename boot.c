@@ -39,6 +39,31 @@ halt(void)
 	for(;;) sleep(1000);
 }
 
+/* Keep boot's environment and filesystem-server identity across init/newns.
+ * The host requests shutdown; the guest owns filesystem shutdown policy. */
+static void
+power(void)
+{
+	int p[2], fd, pid;
+	char request;
+	if(pipe(p) < 0) sysfatal("power pipe: %r");
+	fd = create("#s/power", OWRITE, 0600);
+	if(fd < 0 || fprint(fd, "%d", p[0]) < 0) sysfatal("publish power: %r");
+	close(fd);
+	pid = rfork(RFPROC|RFFDG|RFNAMEG|RFENVG|RFNOTEG);
+	if(pid < 0) sysfatal("power fork: %r");
+	if(pid == 0){
+		close(p[0]);
+		if(read(p[1], &request, 1) == 1 && request == 'h'){
+			flushroot();
+			if(write(p[1], "ok", 2) != 2) sysfatal("power reply: %r");
+		}
+		remove("#s/power");
+		exits(nil);
+	}
+	close(p[0]); close(p[1]);
+}
+
 void
 main(int argc, char **argv)
 {
@@ -102,6 +127,7 @@ main(int argc, char **argv)
 	close(fd);
 	if(bind("/root", "/", MAFTER) < 0) sysfatal("bind root: %r");
 	putenv("bootmethod", method);
+	power();
 	fprint(2, "boot: %s root published; starting /arm64/init\n", method);
 	if(command) execl("/arm64/init", "init", "-t", command, nil);
 	else if(init && *init){

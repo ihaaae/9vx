@@ -75,6 +75,7 @@ extern void	kprocdevstop(void);
 extern void	kprocdevfree(void);
 extern void	timersstop(void);
 extern int	kprocdevcount(void);
+extern void	loopflush(void);
 extern void	loopdev(char*, int);
 extern long	bindmount(int, int, int, char*, char*, ulong, char*);
 extern void	screeninit(void);
@@ -100,6 +101,7 @@ static int finished;
 static int failed;
 static int bootmode;
 static int halting;
+static int shutdownpending;
 static unsigned waits;
 static unsigned switches;
 static _Atomic unsigned releases;
@@ -516,6 +518,38 @@ hvfwaitfd(int fd, int events)
 	poperror();
 }
 
+static void
+shutdownproc(void *unused)
+{
+	Chan *volatile c;
+	char reply[2];
+
+	USED(unused);
+	c = nil;
+	procwired(up, 0);
+	sched();
+	if(waserror()){
+		if(c)
+			cclose(c);
+		uishutdownerror(up->errstr);
+		shutdownpending = 0;
+		return;
+	}
+	if(bootmode){
+		c = namec("#s/power", Aopen, ORDWR, 0);
+		if(devtab[c->type]->write(c, "h", 1, 0) != 1
+		|| devtab[c->type]->read(c, reply, sizeof reply, 0) != sizeof reply
+		|| memcmp(reply, "ok", 2))
+			error("guest shutdown did not complete");
+		cclose(c);
+		c = nil;
+	}
+	loopflush();
+	poperror();
+	fprintf(stderr, "9vx: guest shutdown acknowledged; writable images synced\n");
+	halting = 1;
+}
+
 static int
 events(void)
 {
@@ -545,7 +579,10 @@ events(void)
 				screenresize(e.x, e.y);
 				break;
 			case UiClose:
-				halting = 1;
+				if(!shutdownpending && !halting){
+					shutdownpending = 1;
+					kproc("shutdown", shutdownproc, nil);
+				}
 				break;
 			}
 		}
@@ -953,6 +990,7 @@ reboot(void *a, void *b, ulong c)
 	USED(a);
 	USED(b);
 	USED(c);
+	loopflush();
 	halting = 1;
 }
 
