@@ -261,7 +261,9 @@ procinit(void)
 {
 	if(conf.nproc >= (1<<(31-QSHIFT))-1)
 		print("warning: too many procs for devproc\n");
+#ifndef NINEVX_HVF
 	addclock0link((void (*)(void))profclock, 113);	/* Relative prime to HZ */
+#endif
 }
 
 static Chan*

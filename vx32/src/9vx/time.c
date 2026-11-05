@@ -27,6 +27,9 @@ struct Timers
 
 static vlong start;
 static Timers timers;
+#ifdef NINEVX_HVF
+static int stopping;
+#endif
 static void kicktimerproc(void);
 
 static vlong
@@ -162,6 +165,15 @@ timerkproc(void *v)
 	tt = &timers;
 	ilock(&tt->lk);
 	for(;;){
+#ifdef NINEVX_HVF
+		/* A callback may sleep and resume on another kernel Mach. */
+		timer_pid = pthread_self();
+		if(stopping){
+			timer_pid = 0;
+			iunlock(&tt->lk);
+			return;
+		}
+#endif
 		if((t = tt->head) == nil){
 			iunlock(&tt->lk);
 			sigemptyset(&sigs);
@@ -213,6 +225,18 @@ timersinit(void)
 {
 	kproc("*timer*", timerkproc, nil);
 }
+
+#ifdef NINEVX_HVF
+/* Stop only after user processes and their timers have drained. */
+void
+timersstop(void)
+{
+	ilock(&timers.lk);
+	stopping = 1;
+	kicktimerproc();
+	iunlock(&timers.lk);
+}
+#endif
 
 static Alarms	alarms;
 static Timer	alarmtimer;
@@ -330,6 +354,13 @@ addclock0link(void (*x)(void), int y)
 uvlong
 fastticks(uvlong *hz)
 {
+#ifdef NINEVX_HVF
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	if(hz)
+		*hz = 1000000000LL;
+	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+#else
 	struct timeval tv;
 	uvlong t;
 	
@@ -338,15 +369,20 @@ fastticks(uvlong *hz)
 	if(hz)
 		*hz = 1000000000LL;
 	return t;
+#endif
 }
 
 ulong
 msec(void)
 {
+#ifdef NINEVX_HVF
+	return fastticks(nil)/1000000;
+#else
 	struct timeval tv;
 	
 	gettimeofday(&tv, 0);
 	return tv.tv_sec * 1000 + tv.tv_usec/1000;
+#endif
 }
 
 ulong

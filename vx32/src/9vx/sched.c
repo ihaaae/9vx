@@ -36,6 +36,10 @@ static Psleep idling;
 void
 idlehands(void)
 {
+#ifdef NINEVX_HVF
+	extern void hvfidle(void);
+	hvfidle();
+#else
 	int nbad;
 
 	plock(&idling);
@@ -53,17 +57,24 @@ idlehands(void)
 	if(traceprocs)
 		iprint("cpu%d: idlehands returning\n", m->machno);
 	punlock(&idling);
+#endif
 }
 
 void
 noidlehands(void)
 {
+#ifdef NINEVX_HVF
+	extern void hvfwake(void);
+	if(m->machno != 0)
+		hvfwake();
+#else
 	if(m->machno == 0)
 		return;
 	plock(&idling);
 	idlewakeup = 1;
 	pwakeup(&idling);
 	punlock(&idling);
+#endif
 }
 
 /*
@@ -72,6 +83,18 @@ noidlehands(void)
 static Schedq kprocq;
 static int nrunproc;
 static Psleep run;
+#ifdef NINEVX_HVF
+static int stopping;
+void
+hvfschedstop(void)
+{
+	plock(&run);
+	stopping = 1;
+	while(run.waiter)
+		pwakeup(&run);
+	punlock(&run);
+}
+#endif
 
 /*
  * Ready the proc p. 
@@ -82,7 +105,12 @@ static Psleep run;
 void
 ready(Proc *p)
 {
+#ifdef NINEVX_HVF
+	extern int hvfoncpu0(Proc*);
+	if(hvfoncpu0(p)){
+#else
 	if(p->kp == 0){
+#endif
 		_ready(p);
 		noidlehands();	/* kick cpu0 if it is sleeping */
 		return;
@@ -137,6 +165,13 @@ runproc(void)
 		m->new = 0;
 	}
 	while((p = kprocq.head) == nil){
+#ifdef NINEVX_HVF
+		if(stopping){
+			unlock(&kprocq.lk);
+			punlock(&run);
+			pthread_exit(nil);
+		}
+#endif
 		nrunproc++;
 		unlock(&kprocq.lk);
 		if(traceprocs)

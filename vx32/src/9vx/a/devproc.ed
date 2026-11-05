@@ -39,3 +39,9 @@ d
 +2,/case .*:/-1c
 		error("no kernel memory access");
 .
+/addclock0link/i
+#ifndef NINEVX_HVF
+.
+/addclock0link/a
+#endif
+.
