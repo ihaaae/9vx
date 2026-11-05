@@ -22,7 +22,11 @@ struct Ctlr{
 	Chan	*c;
 	int		mode;
 	uvlong	qidpath;
+#ifdef NINEVX_HVF
+	char		*fn;	/* guest paths such as '#Z/tmp/read only.img' exceed 20 bytes */
+#else
 	char		fn[20];
+#endif
 };
 
 static	Lock	ctlrlock;
@@ -41,6 +45,10 @@ loopopen(Ctlr *c)
 static SDev*
 looppnp(void)
 {
+#ifdef NINEVX_HVF
+	/* Hosted disks are explicitly configured files, never host disk probes. */
+	return nil;
+#else
 	struct stat sbuf;
 	char c, c2;
 	char fn[20];
@@ -73,6 +81,7 @@ looppnp(void)
 		}
 	}
 	return nil;
+#endif
 }
 
 /*
@@ -205,7 +214,11 @@ loopclear1(Ctlr *ctlr)
 	if(ctlr->prev)
 		ctlr->prev->next = ctlr->next;
 	else
+#ifdef NINEVX_HVF
+		ctlrhead = ctlr->next;
+#else
 		ctlrhead = ctlr;
+#endif
 	if(ctlr->next)
 		ctlr->next->prev = ctlr->prev;
 	else
@@ -214,6 +227,9 @@ loopclear1(Ctlr *ctlr)
 	
 	if(ctlr->c)
 		cclose(ctlr->c);
+#ifdef NINEVX_HVF
+	free(ctlr->fn);
+#endif
 	free(ctlr);
 }
 
@@ -259,12 +275,26 @@ loopwtopctl(SDev *sdev, Cmdbuf *cb)
 void
 loopdev(char *name, int mode)
 {
+#ifndef NINEVX_HVF
 	Chan *c;
+#endif
 	Ctlr *volatile ctlr;
 	SDev *volatile sdev;
 
 	ctlr = nil;
 	sdev = nil;
+#ifdef NINEVX_HVF
+	if(waserror()){
+		if(ctlr){
+			if(ctlr->c)
+				cclose(ctlr->c);
+			free(ctlr->fn);
+			free(ctlr);
+		}
+		free(sdev);
+		nexterror();
+	}
+#else
 /*
 	if(waserror()){
 		cclose(c);
@@ -275,6 +305,7 @@ loopdev(char *name, int mode)
 		nexterror();
 	}
 */
+#endif
 
 	ctlr = smalloc(sizeof *ctlr);
 	sdev = smalloc(sizeof *sdev);
@@ -283,11 +314,23 @@ loopdev(char *name, int mode)
 	sdev->nunit = 1;
 	sdev->idno = '0';
 	ctlr->sdev = sdev;
+#ifdef NINEVX_HVF
+	kstrdup(&ctlr->fn, name);
+#else
 	strcpy(ctlr->fn, name);
+#endif
 	ctlr->mode = mode;
+#ifdef NINEVX_HVF
+	/* Pin the caller's channel before its namespace can change. */
+	loopopen(ctlr);
+	if(ctlr->c->qid.type & QTDIR)
+		error(Ebadarg);
+	poperror();
+#else
 /*
 	poperror();
 */
+#endif
 
 	lock(&ctlrlock);
 	ctlr->next = nil;

@@ -11,6 +11,58 @@
 /sdaddpart/+1;/^	}/-1c
 		partition(unit);
 .
+/^unconfigure(/+2a
+#ifdef NINEVX_HVF
+	int j;
+#endif
+.
+/^unconfigure(/;/free(unit->perm.user);/a
+#ifdef NINEVX_HVF
+			/* HVF unconfigures every disk at shutdown (sdshutdown). */
+			free(unit->ctlperm.user);
+			free(unit->rawperm.user);
+			for(j = 0; j < unit->npart; j++){
+				free(unit->part[j].perm.name);
+				free(unit->part[j].perm.user);
+			}
+			free(unit->part);
+			if(unit->req){
+				sdfree(unit->req->data);
+				free(unit->req);
+			}
+#endif
+.
+/^unconfigure(/;/free(sdev);/i
+#ifdef NINEVX_HVF
+	free(sdev->unit);
+	free(sdev->unitflg);
+#endif
+.
+/^sdconfig(/-1i
+#ifdef NINEVX_HVF
+static void
+sdshutdown(void)
+{
+	int i;
+	char spec[2];
+	for(i = 0; i < nelem(devs); i++){
+		if(devs[i]){
+			spec[0] = devletters[i];
+			spec[1] = 0;
+			unconfigure(spec);
+		}
+	}
+}
+#endif
+
+.
+/devshutdown/c
+#ifdef NINEVX_HVF
+	sdshutdown,
+#else
+	devshutdown,
+#endif
+.
 $a
 
 SDpart*

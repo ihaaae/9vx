@@ -1432,6 +1432,9 @@ static int
 unconfigure(char* spec)
 {
 	int i;
+#ifdef NINEVX_HVF
+	int j;
+#endif
 	SDev *sdev;
 	SDunit *unit;
 
@@ -1458,15 +1461,49 @@ unconfigure(char* spec)
 		if(unit = sdev->unit[i]){
 			free(unit->perm.name);
 			free(unit->perm.user);
+#ifdef NINEVX_HVF
+			/* HVF unconfigures every disk at shutdown (sdshutdown). */
+			free(unit->ctlperm.user);
+			free(unit->rawperm.user);
+			for(j = 0; j < unit->npart; j++){
+				free(unit->part[j].perm.name);
+				free(unit->part[j].perm.user);
+			}
+			free(unit->part);
+			if(unit->req){
+				sdfree(unit->req->data);
+				free(unit->req);
+			}
+#endif
 			free(unit);
 		}
 	}
 
 	if(sdev->ifc->clear)
 		sdev->ifc->clear(sdev);
+#ifdef NINEVX_HVF
+	free(sdev->unit);
+	free(sdev->unitflg);
+#endif
 	free(sdev);
 	return 0;
 }
+
+#ifdef NINEVX_HVF
+static void
+sdshutdown(void)
+{
+	int i;
+	char spec[2];
+	for(i = 0; i < nelem(devs); i++){
+		if(devs[i]){
+			spec[0] = devletters[i];
+			spec[1] = 0;
+			unconfigure(spec);
+		}
+	}
+}
+#endif
 
 static int
 sdconfig(int on, char* spec, DevConf* cf)
@@ -1482,7 +1519,11 @@ Dev sddevtab = {
 
 	sdreset,
 	devinit,
+#ifdef NINEVX_HVF
+	sdshutdown,
+#else
 	devshutdown,
+#endif
 	sdattach,
 	sdwalk,
 	sdstat,

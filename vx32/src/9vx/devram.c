@@ -239,13 +239,22 @@ rampageread(Ram *p, void *va, long n, vlong offset)
 	int i;
 	long total, offinpage, leninpage;
 
+#ifndef NINEVX_HVF
 	total = n;
 
+#endif
 	/* figure out what range we can actually read */
 	if(offset > p->size)
 		return 0;
+#ifdef NINEVX_HVF
+	/* Return the bytes read, not the bytes requested; avoid offset+n overflow. */
+	if(n > p->size - offset)
+		n = p->size - offset;
+	total = n;
+#else
 	if(offset + n > p->size) 
 		n = p->size - offset;
+#endif
 	/* granular copy */
 	for(i = offset / BY2PG; n > 0; i++) {
 		/* i is the page */
@@ -255,7 +264,11 @@ rampageread(Ram *p, void *va, long n, vlong offset)
 		if(leninpage > n)
 			leninpage = n;
 		memcpy(va, p->pages[i] + offinpage, leninpage);
+#ifdef NINEVX_HVF
+		offset += leninpage;
+#else
 		offset += offinpage;
+#endif
 		n -= leninpage; 
 		va += leninpage;
 	}
@@ -307,13 +320,25 @@ void pages(Ram *p, long n, vlong offset)
 		free(p->pages);
 		p->pages = newpages;
 		p->pagecount = newpagecount;
+#ifndef NINEVX_HVF
 		/* now allocate them */
 		for(i = offset / BY2PG; i < newpagecount; i++) {
 			if(p->pages[i])
 				continue;
 			p->pages[i] = mallocz(BY2PG, 1);
 		}
+#endif
 	}
+#ifdef NINEVX_HVF
+	/* Allocate zero-filled holes too, including after an allocation failure. */
+	for(i = 0; i < newpagecount; i++) {
+		if(p->pages[i])
+			continue;
+		p->pages[i] = mallocz(BY2PG, 1);
+		if(p->pages[i] == nil)
+			error(Enomem);
+	}
+#endif
 }
 
 static long 
@@ -323,6 +348,12 @@ rampagewrite(Ram *p, void *va, long n, vlong offset)
 	long total, offinpage, leninpage;
 	long newsize;
 
+#ifdef NINEVX_HVF
+	if(offset < 0 || offset > INT_MAX || n < 0 || n > INT_MAX-offset)
+		error(Ebadarg);
+	if(n == 0)
+		return 0;
+#endif
 	total = n;
 	pages(p, n, offset);
 	
@@ -360,9 +391,19 @@ ramwrite(Chan *c, void *va, long n, vlong offset)
 		break;
 
 	case Qctl:
+#ifdef NINEVX_HVF
+		/* Writes are not NUL-terminated; echo adds a newline. */
+		if((n == 4 || (n == 5 && ((char*)va)[4] == '\n')) && memcmp(va, "free", 4) == 0) {
+			new = mallocz(sizeof(char *), 1);
+			if(new == nil)
+				error(Enomem);
+			page = p->pages[0];
+			memset(page, 0, BY2PG);
+#else
 		if(strcmp(va, "free") == 0) {
 			new = mallocz(sizeof(char *), 1);
 			page = p->pages[0];
+#endif
 			for(i = 1; i < p->pagecount; i++)
 				free(p->pages[i]);
 			free(p->pages);
