@@ -31,6 +31,7 @@ struct Start
 };
 
 int uienabled;
+int uiinitialscale = 1;
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static int eventpipe[2];
@@ -222,6 +223,10 @@ keyrune(uint32_t r)
 @property BOOL shuttingDown;
 @property BOOL confirmingClose;
 @property NSAlert *closeAlert;
+#ifdef NINEVX_UI_TEST
+@property CGFloat testScale;
+@property NSPoint lastWarp;
+#endif
 @end
 
 @implementation NineView
@@ -236,13 +241,34 @@ keyrune(uint32_t r)
 	return YES;
 }
 
+/* Guest draw/mouse coordinates are pixels; AppKit and local preedit use points. */
+- (CGFloat)guestScale
+{
+#ifdef NINEVX_UI_TEST
+	if(_testScale)
+		return _testScale;
+#endif
+	return self.window.backingScaleFactor;
+}
+
+- (NSPoint)guestToView:(NSPoint)p
+{
+	CGFloat scale = [self guestScale];
+	return NSMakePoint(p.x/scale, p.y/scale);
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification*)notification
+{
+	[self windowDidResize:notification];
+}
+
 - (void)windowDidResize:(NSNotification*)notification
 {
 	UiEvent e = {.kind = UiResize};
 
 	(void)notification;
-	e.x = (int)self.bounds.size.width;
-	e.y = (int)self.bounds.size.height;
+	e.x = (int)round(self.bounds.size.width * [self guestScale]);
+	e.y = (int)round(self.bounds.size.height * [self guestScale]);
 	enqueue(e);
 	[self.inputContext invalidateCharacterCoordinates];
 	[self setNeedsDisplay:YES];
@@ -259,6 +285,7 @@ keyrune(uint32_t r)
 	CGContextSaveGState(c);
 	CGContextTranslateCTM(c, 0, self.bounds.size.height);
 	CGContextScaleCTM(c, 1, -1);
+	CGContextSetInterpolationQuality(c, kCGInterpolationNone);
 	CGContextDrawImage(c, NSRectToCGRect(self.bounds), _guestImage);
 	CGContextRestoreGState(c);
 	if([self hasMarkedText]){
@@ -341,8 +368,8 @@ keyrune(uint32_t r)
 			_buttons &= ~bit;
 	}
 	buttons = _buttons|_kbuttons;
-	ev.x = (int)p.x;
-	ev.y = (int)p.y;
+	ev.x = (int)floor(p.x * [self guestScale]);
+	ev.y = (int)floor(p.y * [self guestScale]);
 	ev.buttons = buttons|wheel;
 	enqueue(ev);
 }
@@ -698,6 +725,10 @@ keyrune(uint32_t r)
 	}else if(cmd[@"resize"]){
 		size = cmd[@"resize"];
 		[self.window setContentSize:NSMakeSize([size[0] doubleValue], [size[1] doubleValue])];
+	}else if(cmd[@"scale"]){
+		self.testScale = [cmd[@"scale"] doubleValue];
+		[self windowDidChangeBackingProperties:[NSNotification
+			notificationWithName:NSWindowDidChangeBackingPropertiesNotification object:self.window]];
 	}else if(cmd[@"prompt"]){
 		injecting = 2;
 		[self windowShouldClose:self.window];
@@ -712,6 +743,13 @@ keyrune(uint32_t r)
 		@"width": @(CGImageGetWidth(_guestImage)),
 		@"height": @(CGImageGetHeight(_guestImage)),
 	};
+	if(cmd[@"geometry"])
+		state = @{
+			@"scale": @([self guestScale]),
+			@"points": @[@(self.bounds.size.width), @(self.bounds.size.height)],
+			@"pixels": @[@(CGImageGetWidth(_guestImage)), @(CGImageGetHeight(_guestImage))],
+			@"warp": @[@(_lastWarp.x), @(_lastWarp.y)],
+		};
 	if(cmd[@"lifecycle"])
 		state = @{
 			@"closing": @(self.shuttingDown),
@@ -789,7 +827,10 @@ keyrune(uint32_t r)
 		cursordirty = 0;
 	}
 	if(warpdirty){
-		p = NSMakePoint(warpx, warpy);
+		p = [self guestToView:NSMakePoint(warpx, warpy)];
+#ifdef NINEVX_UI_TEST
+		_lastWarp = p;
+#endif
 		p = [self convertPoint:p toView:nil];
 		p = [self.window convertPointToScreen:p];
 #ifdef NINEVX_UI_TEST
@@ -897,6 +938,10 @@ uimain(int argc, char **argv, int (*fn)(int, char**))
 		v = [[NineView alloc] initWithFrame:NSMakeRect(0, 0, 1024, 768)];
 		w.contentView = v;
 		w.delegate = v;
+#ifdef NINEVX_UI_TEST
+		if(getenv("NINEVX_UI_SCALE"))
+			v.testScale = atof(getenv("NINEVX_UI_SCALE"));
+#endif
 		w.acceptsMouseMovedEvents = YES;
 		NSApp.delegate = v;
 		menu = [[NSMenu alloc] init];
@@ -921,6 +966,7 @@ uimain(int argc, char **argv, int (*fn)(int, char**))
 			[w makeKeyAndOrderFront:nil];
 			[NSApp activateIgnoringOtherApps:YES];
 		}
+		uiinitialscale = (int)[v guestScale];
 		[v windowDidResize:[NSNotification notificationWithName:NSWindowDidResizeNotification object:w]];
 		timer = [NSTimer timerWithTimeInterval:1.0/60 target:v selector:@selector(tick:)
 			userInfo:nil repeats:YES];

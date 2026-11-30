@@ -25,6 +25,7 @@ struct UiEvent
 };
 
 extern int	uienabled;
+extern int	uiinitialscale; /* Immutable once the kernel thread starts. */
 
 int	uimain(int, char**, int (*)(int, char**));
 int	uibundlemain(int (*)(int, char**));

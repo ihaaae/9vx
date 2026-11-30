@@ -1,0 +1,9 @@
+#!/bin/rc
+# The optional local cache is not part of the distributable app seed.
+program=acme
+if(~ $1 -i){
+	program=acme-ime
+	shift
+}
+. /lib/fontenv
+exec $program -f $font -F $fixed $*

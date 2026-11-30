@@ -1,0 +1,12 @@
+# Source before rio so new windows inherit the same font as startup Acme.
+# The optional local cache is not part of the distributable app seed.
+size=16a
+if(~ $uiscale 2) size=32a
+if(~ $#font 0){
+	font=/lib/font/bit/plan9port/PingFangSC-Regular/$size/font
+	if(! test -f $font) font=/lib/font/bit/wqy14-vga/unicode.font
+}
+if(~ $#fixed 0){
+	fixed=/lib/font/bit/plan9port/IoskeleyMonoNF/$size/font
+	if(! test -f $fixed) fixed=$font
+}

@@ -1657,6 +1657,8 @@ supervisor(void)
 	ksetenv("terminal", "9vx arm64 hvf", 0);
 	ksetenv("service", "terminal", 0);
 	ksetenv("sysname", sysname, 0);
+	snprint(key, sizeof key, "%d", uiinitialscale);
+	ksetenv("uiscale", key, 0);
 	ksetenv("rootdir", "/root", 0);
 	ksetenv("rootspec", "", 0);
 	setinienv();

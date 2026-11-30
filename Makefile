@@ -50,7 +50,7 @@ $(KBUILD)/stub.o: $(KBUILD)/kerndate.h
 $(KBUILD)/kerndate.h: | $(KBUILD)
 	echo 'ulong kerndate =' `date +%s` ';' >$@
 
-$(KBUILD)/kernel.o: $(VX)/9vx/hvf/kernel.c $(KHEADERS) $(KBUILD)/errstr.h
+$(KBUILD)/kernel.o: $(VX)/9vx/hvf/kernel.c $(VX)/9vx/hvf/ui.h $(KHEADERS) $(KBUILD)/errstr.h
 	$(CC) $(KFLAGS) -Wall -Wextra -Werror -c $< -o $@
 
 $(KBUILD)/devfs.o: $(VX)/9vx/devfs-posix.c $(KHEADERS)
