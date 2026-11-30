@@ -208,10 +208,14 @@ keyrune(uint32_t r)
 	return r;
 }
 
-@interface NineView : NSView <NSWindowDelegate, NSApplicationDelegate>
+@interface NineView : NSView <NSTextInputClient, NSWindowDelegate, NSApplicationDelegate>
 @property CGImageRef guestImage;
 @property NSCursor *guestCursor;
 @property int buttons;
+@property NSPoint inputpoint;
+@property NSString *preedit;
+@property NSRange preselection;
+@property NSEvent *inputEvent;
 @property BOOL shuttingDown;
 @property BOOL confirmingClose;
 @property NSAlert *closeAlert;
@@ -237,6 +241,8 @@ keyrune(uint32_t r)
 	e.x = (int)self.bounds.size.width;
 	e.y = (int)self.bounds.size.height;
 	enqueue(e);
+	[self.inputContext invalidateCharacterCoordinates];
+	[self setNeedsDisplay:YES];
 }
 
 - (void)drawRect:(NSRect)r
@@ -252,6 +258,16 @@ keyrune(uint32_t r)
 	CGContextScaleCTM(c, 1, -1);
 	CGContextDrawImage(c, NSRectToCGRect(self.bounds), _guestImage);
 	CGContextRestoreGState(c);
+	if([self hasMarkedText]){
+		NSRect box = [self preeditRect];
+		NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:4 yRadius:4];
+		[[NSColor colorWithCalibratedWhite:1 alpha:0.97] setFill];
+		[path fill];
+		[NSColor.darkGrayColor setStroke];
+		[path stroke];
+		[[self preeditDisplay] drawWithRect:NSInsetRect(box, 8, 6)
+			options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading];
+	}
 }
 
 - (void)resetCursorRects
@@ -279,6 +295,11 @@ keyrune(uint32_t r)
 #endif
 	p = [self convertPoint:e.locationInWindow fromView:nil];
 	t = e.type;
+	if(t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown
+	|| t == NSEventTypeOtherMouseDown){
+		[self cancelComposition];
+		_inputpoint = p;
+	}
 	if(e.buttonNumber == 0)
 		bit = 1;
 	else if(e.buttonNumber == 1)
@@ -314,7 +335,6 @@ keyrune(uint32_t r)
 - (void)otherMouseDown:(NSEvent*)e { [self mouse:e wheel:0]; }
 - (void)otherMouseUp:(NSEvent*)e { [self mouse:e wheel:0]; }
 - (void)otherMouseDragged:(NSEvent*)e { [self mouse:e wheel:0]; }
-- (void)flagsChanged:(NSEvent*)e { [self mouse:e wheel:0]; }
 
 - (void)scrollWheel:(NSEvent*)e
 {
@@ -326,26 +346,165 @@ keyrune(uint32_t r)
 
 - (void)keyDown:(NSEvent*)e
 {
-	NSString *s;
-	NSUInteger i;
-	uint32_t r;
-	UiEvent ev = {.kind = UiKey};
-
 	if(self.shuttingDown)
 		return;
 #ifdef NINEVX_UI_TEST
 	if(getenv("NINEVX_UI_TEST") && !injecting)
 		return;
 #endif
-	s = e.characters;
+	/* As in plan9port's devdraw, let AppKit interpret input sources first. */
+	_inputEvent = e;
+	[self interpretKeyEvents:@[e]];
+	_inputEvent = nil;
+}
+
+- (void)sendText:(NSString*)s keys:(BOOL)keys
+{
+	NSUInteger i;
+	uint32_t r, low;
+	UiEvent ev = {.kind = UiKey};
+
+	if(self.shuttingDown)
+		return;
 	for(i = 0; i < s.length; i++){
 		r = [s characterAtIndex:i];
-		/* combine a UTF-16 surrogate pair */
-		if(r >= 0xd800 && r <= 0xdbff && i+1 < s.length)
-			r = 0x10000 + ((r-0xd800)<<10) + ([s characterAtIndex:++i]-0xdc00);
-		ev.rune = keyrune(r);
+		if(CFStringIsSurrogateHighCharacter(r) && i+1 < s.length
+		&& CFStringIsSurrogateLowCharacter(low = [s characterAtIndex:i+1])){
+			r = CFStringGetLongCharacterForSurrogatePair(r, low);
+			i++;
+		}else if(r >= 0xd800 && r <= 0xdfff)
+			r = 0xfffd;
+		ev.rune = keys ? keyrune(r) : r;
 		enqueue(ev);
 	}
+}
+
+/*
+ * The guest is a byte/rune stream, not an NSTextStorage. Unlike plan9port's
+ * synthetic arrows/backspaces, preedit never enters that stream: raw readers
+ * cannot undo input. NSTextInputClient ranges describe only this local text.
+ */
+- (BOOL)hasMarkedText { return _preedit.length != 0; }
+- (NSRange)markedRange { return NSMakeRange([self hasMarkedText] ? 0 : NSNotFound, _preedit.length); }
+- (NSRange)selectedRange { return _preselection; }
+- (NSArray<NSAttributedStringKey>*)validAttributesForMarkedText { return @[]; }
+
+- (void)setMarkedText:(id)value selectedRange:(NSRange)selection replacementRange:(NSRange)replacement
+{
+	NSString *text = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
+	NSMutableString *next = [NSMutableString stringWithString:_preedit ?: @""];
+
+	if(self.shuttingDown)
+		return;
+	if(replacement.location == NSNotFound)
+		replacement = NSMakeRange(0, next.length);
+	/* We cannot replace previously committed guest text. */
+	if(replacement.location > next.length || replacement.length > next.length-replacement.location)
+		return;
+	[next replaceCharactersInRange:replacement withString:text];
+	_preedit = next;
+	_preselection.location = MIN(next.length, replacement.location + MIN(selection.location, text.length));
+	_preselection.length = MIN(selection.length, next.length-_preselection.location);
+	[self.inputContext invalidateCharacterCoordinates];
+	[self setNeedsDisplay:YES];
+}
+
+- (void)clearComposition
+{
+	_preedit = @"";
+	_preselection = NSMakeRange(0, 0);
+	[self setNeedsDisplay:YES];
+}
+
+- (void)cancelComposition
+{
+	[self clearComposition];
+	[self.inputContext discardMarkedText];
+}
+
+- (void)unmarkText
+{
+	/* Unmark commits the existing marked text; cancellation is separate. */
+	[self sendText:_preedit keys:NO];
+	[self clearComposition];
+}
+
+- (void)insertText:(id)value replacementRange:(NSRange)replacement
+{
+	NSString *text = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
+
+	(void)replacement;
+	[self sendText:text keys:NO];
+	[self clearComposition];
+}
+
+- (void)doCommandBySelector:(SEL)selector
+{
+	if(selector == @selector(cancelOperation:) && [self hasMarkedText])
+		[self cancelComposition];
+	else
+		/* Preserve Plan 9 control keys instead of Cocoa editor bindings. */
+		[self sendText:_inputEvent.characters keys:YES];
+}
+
+- (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual
+{
+	if(range.location == NSNotFound || range.location >= _preedit.length){
+		if(actual)
+			*actual = NSMakeRange(NSNotFound, 0);
+		return nil;
+	}
+	range.length = MIN(range.length, _preedit.length-range.location);
+	if(actual)
+		*actual = range;
+	return [[NSAttributedString alloc] initWithString:[_preedit substringWithRange:range]];
+}
+
+- (NSUInteger)characterIndexForPoint:(NSPoint)point
+{
+	(void)point;
+	return NSNotFound;
+}
+
+- (NSAttributedString*)preeditDisplay
+{
+	NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+		initWithString:_preedit ?: @"" attributes:@{
+			NSFontAttributeName: [NSFont systemFontOfSize:16],
+			NSForegroundColorAttributeName: NSColor.blackColor,
+			NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle),
+		}];
+	if(_preselection.length)
+		[text addAttributes:@{
+			NSBackgroundColorAttributeName: NSColor.selectedTextBackgroundColor,
+			NSForegroundColorAttributeName: NSColor.selectedTextColor,
+		} range:_preselection];
+	return text;
+}
+
+- (NSRect)preeditRect
+{
+	NSSize available = NSMakeSize(MAX(1, self.bounds.size.width-32), MAX(1, self.bounds.size.height-28));
+	NSRect text = [[self preeditDisplay] boundingRectWithSize:available
+		options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading];
+	NSSize size = NSMakeSize(MIN(available.width, MAX(16, ceil(text.size.width)))+16,
+		MIN(available.height, MAX(20, ceil(text.size.height)))+12);
+	return NSMakeRect(MAX(8, MIN(_inputpoint.x, self.bounds.size.width-size.width-8)),
+		MAX(8, MIN(_inputpoint.y+22, self.bounds.size.height-size.height-8)), size.width, size.height);
+}
+
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual
+{
+	(void)range;
+	if(actual)
+		*actual = [self markedRange];
+	return [self.window convertRectToScreen:[self convertRect:[self preeditRect] toView:nil]];
+}
+
+- (void)windowDidResignKey:(NSNotification*)notification
+{
+	(void)notification;
+	[self cancelComposition];
 }
 
 - (void)beginShutdown
@@ -354,6 +513,7 @@ keyrune(uint32_t r)
 
 	if(self.shuttingDown)
 		return;
+	[self cancelComposition];
 	self.shuttingDown = YES;
 	self.window.title = @"9vx — shutting down…";
 	enqueue(e);
@@ -415,6 +575,7 @@ keyrune(uint32_t r)
 	NSPoint p;
 	NSEventType type;
 	NSArray *size;
+	NSRange selection, replacement;
 
 	path = getenv("NINEVX_UI_TEST");
 	if(path == NULL)
@@ -433,17 +594,58 @@ keyrune(uint32_t r)
 			writeToFile:cmd[@"capture"] atomically:YES];
 	}else if(cmd[@"text"]){
 		text = cmd[@"text"];
+		/* A key event represents one key, not an entire scripted command. */
+		[text enumerateSubstringsInRange:NSMakeRange(0, text.length)
+			options:NSStringEnumerationByComposedCharacterSequences
+			usingBlock:^(NSString *s, NSRange r, NSRange enclosing, BOOL *stop){
+				(void)r;
+				(void)enclosing;
+				(void)stop;
+				NSEvent *key = [NSEvent keyEventWithType:NSEventTypeKeyDown
+					location:NSZeroPoint modifierFlags:0 timestamp:0
+					windowNumber:self.window.windowNumber context:nil
+					characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:0];
+				[self keyDown:key];
+			}];
+	}else if(cmd[@"key"]){
+		text = cmd[@"key"];
 		ev = [NSEvent keyEventWithType:NSEventTypeKeyDown
 			location:NSZeroPoint
-			modifierFlags:0
-			timestamp:0
+			modifierFlags:[cmd[@"modifiers"] unsignedIntegerValue]
+			timestamp:NSProcessInfo.processInfo.systemUptime
 			windowNumber:self.window.windowNumber
 			context:nil
 			characters:text
-			charactersIgnoringModifiers:text
+			charactersIgnoringModifiers:cmd[@"unmodified"] ?: text
 			isARepeat:NO
-			keyCode:0];
+			keyCode:[cmd[@"keycode"] unsignedShortValue]];
+		if(getenv("NINEVX_UI_NATIVE")){
+			/* IMK ignores keyEventWithType's synthetic text-only events. */
+			CGEventRef key = CGEventCreateKeyboardEvent(NULL, [cmd[@"keycode"] unsignedShortValue], true);
+			CGEventSetFlags(key, [cmd[@"modifiers"] unsignedIntegerValue]);
+			ev = [NSEvent eventWithCGEvent:key];
+			CFRelease(key);
+		}
 		[self keyDown:ev];
+	}else if(cmd[@"marked"]){
+		size = cmd[@"selection"];
+		selection = size ? NSMakeRange([size[0] unsignedIntegerValue], [size[1] unsignedIntegerValue]) : NSMakeRange(0, 0);
+		size = cmd[@"replacement"];
+		replacement = size ? NSMakeRange([size[0] unsignedIntegerValue], [size[1] unsignedIntegerValue]) : NSMakeRange(NSNotFound, 0);
+		[self setMarkedText:[[NSAttributedString alloc] initWithString:cmd[@"marked"]]
+			selectedRange:selection replacementRange:replacement];
+	}else if(cmd[@"commit"])
+		[self insertText:[[NSAttributedString alloc] initWithString:cmd[@"commit"]]
+			replacementRange:NSMakeRange(NSNotFound, 0)];
+	else if(cmd[@"unmark"])
+		[self unmarkText];
+	else if(cmd[@"cancel"])
+		[self doCommandBySelector:@selector(cancelOperation:)];
+	else if(cmd[@"blur"])
+		[self windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:self.window]];
+	else if(cmd[@"inputSource"]){
+		[self cancelComposition];
+		self.inputContext.selectedKeyboardInputSource = cmd[@"inputSource"];
 	}else if(cmd[@"mouse"]){
 		p = NSMakePoint([cmd[@"x"] doubleValue], [cmd[@"y"] doubleValue]);
 		p = [self convertPoint:p toView:nil];
@@ -482,6 +684,19 @@ keyrune(uint32_t r)
 			@"title": self.window.title,
 			@"buttons": [self.closeAlert.buttons valueForKey:@"title"] ?: @[],
 		};
+	if(cmd[@"ime"]){
+		NSRect box = [self preeditRect];
+		state = @{
+			@"marked": _preedit ?: @"",
+			@"selection": @[@(_preselection.location), @(_preselection.length)],
+			@"rect": @[@(box.origin.x), @(box.origin.y), @(box.size.width), @(box.size.height)],
+			@"source": self.inputContext.selectedKeyboardInputSource ?: @"",
+			@"sources": self.inputContext.keyboardInputSources ?: @[],
+			@"active": @(NSApp.active),
+			@"keyWindow": @(self.window.keyWindow),
+			@"contextActive": @(NSTextInputContext.currentInputContext == self.inputContext),
+		};
+	}
 	[[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL]
 		writeToFile:[file stringByAppendingString:@".done"] atomically:YES];
 }
@@ -539,7 +754,8 @@ keyrune(uint32_t r)
 		cursordirty = 0;
 	}
 	if(warpdirty){
-		p = [self convertPoint:NSMakePoint(warpx, warpy) toView:nil];
+		p = NSMakePoint(warpx, warpy);
+		p = [self convertPoint:p toView:nil];
 		p = [self.window convertPointToScreen:p];
 #ifdef NINEVX_UI_TEST
 		if(!getenv("NINEVX_UI_TEST"))
@@ -619,6 +835,9 @@ uimain(int argc, char **argv, int (*fn)(int, char**))
 	Start start;
 	pthread_t thread;
 	int i;
+#ifdef NINEVX_UI_TEST
+	NSRunningApplication *previousApp = nil;
+#endif
 
 	@autoreleasepool {
 		uienabled = 1;
@@ -627,6 +846,10 @@ uimain(int argc, char **argv, int (*fn)(int, char**))
 		for(i = 0; i < 2; i++)
 			fcntl(eventpipe[i], F_SETFL, O_NONBLOCK);
 		[NSApplication sharedApplication];
+#ifdef NINEVX_UI_TEST
+		if(getenv("NINEVX_UI_NATIVE"))
+			previousApp = NSWorkspace.sharedWorkspace.frontmostApplication;
+#endif
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 		style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
 			| NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
@@ -655,7 +878,7 @@ uimain(int argc, char **argv, int (*fn)(int, char**))
 		 * race scripted gestures.  AppKit still lays out and draws the
 		 * real view.
 		 */
-		if(getenv("NINEVX_UI_TEST"))
+		if(getenv("NINEVX_UI_TEST") && !getenv("NINEVX_UI_NATIVE"))
 			[w setContentSize:NSMakeSize(1024, 768)];
 		else
 #endif
@@ -675,6 +898,9 @@ uimain(int argc, char **argv, int (*fn)(int, char**))
 		[NSApp run];
 		pthread_join(thread, NULL);
 		[w orderOut:nil];
+#ifdef NINEVX_UI_TEST
+		[previousApp activateWithOptions:0];
+#endif
 		close(eventpipe[0]);
 		close(eventpipe[1]);
 		return result;
