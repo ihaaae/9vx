@@ -31,12 +31,19 @@ Generated host executables, `.arm64` fixtures, `kernel-build/`, `dist/`,
 original VX32 history remain tracked; that history is not rewritten. Personal
 APP data stays outside the checkout in Application Support.
 
-The stock ARM64 userspace and guest toolchain are external inputs, not included
-in a clone. Set `NINEFRONT_VM` to a directory containing an extracted `root/`
-and, for guest rebuilding, `drawterm.sh -G -c <command>` connected to its
-running compiler VM. The local default is the sibling
-`../9front-arm64-diskless-20261103`. This wrapper is external too; cloning this
-repository alone does not provision the compiler VM.
+Normal application builds and tests use the pinned inputs in
+`guest/9front/arm64/`. They do not read sibling directories, download files or
+contact a compiler VM. See that directory's README for the allowlist, checksums,
+licenses and explicit asset-update procedure. The archive includes only the
+stock VGA font, not the full reference font collection; the project adds its
+separately licensed WenQuanYi font during root preparation.
+
+Recompiling guest programs from source remains a separate, opt-in operation:
+set `NINEFRONT_VM` explicitly to a directory containing `root/` and
+`drawterm.sh -G -c <command>` connected to a running ARM64 compiler VM, then
+run `make rebuild-guest`. There is no implicit VM location and this repository
+does not provision that toolchain. The prebuilt archive makes application
+assembly self-contained; it does not make a full source rebuild self-contained.
 
 The current reference was extracted from
 `https://iso.only9fans.com/9front/9front-12117.arm64.qcow2.gz`, identified by
@@ -51,9 +58,11 @@ To reconstruct the stock root, boot that ARM64 installer separately, export
 `arm64 rc lib sys usr adm cfg acme mail cron dist` from `/` into a tar archive,
 and extract into a fresh reference `root/`. Provide the compiler VM's drawterm
 wrapper with access to the same root. Do not extract over personal data.
-`build-guest.sh` uses its `7c`, `7a`, and `7l`; `prepare-root.sh` selects the
-runtime assets and installs this repository's namespace/profile/boot defaults.
-Neither reference images, authentication material nor personal roots are tracked.
+`build-guest.sh` uses its `7c`, `7a`, and `7l`. Only an explicit asset import
+reads the reference root; `prepare-root.sh` reads the in-repository archive
+and installs this repository's namespace/profile/boot defaults.
+Reference disk images, authentication material and personal roots are excluded.
+
 ## Platform boundaries
 
 - `vx32/src/libvx32/` owns CPU execution backends. The current
@@ -86,7 +95,7 @@ double-click it: the bundle contains its executable and a clean ARM64 root,
 starts rio/Acme directly, and opens no Terminal or console window. This local
 ad-hoc-signed build targets Apple Silicon/macOS 27; it is not notarized for
 download distribution. Runtime needs neither the checkout nor QEMU. Building
-the bundle still uses the pinned reference root via `prepare-root.sh`.
+the bundle uses the checked-in guest archive via `prepare-root.sh`.
 
 On first launch the bundle copies its seed atomically to
 `~/Library/Application Support/9vx ARM64/root`. Subsequent launches and app
@@ -124,7 +133,7 @@ sh prepare-root.sh
 Run those commands from this directory. `prepare-root.sh` copies the pinned
 ARM64 binaries, fonts, rc scripts and Acme support files from the reference
 image. QEMU does **not** need to be running for preparation or execution.
-Only rebuilding the test fixtures uses its compiler.
+Only explicit guest recompilation uses a compiler VM.
 
 The native window is resizable: the guest framebuffer follows its content
 size, and rio/Acme receive resize events and relayout. One guest pixel maps to
@@ -562,15 +571,25 @@ describe those stages, not the current desktop above.
 
 ## Build and run
 
-Requires an Apple Silicon Mac, Xcode Command Line Tools, and Python 3 for tests.
+Requires an Apple Silicon Mac, Xcode Command Line Tools, Python 3.9 or later,
+and Pillow for font conversion during root preparation/packaging
+(validated with Pillow 13.0.0).
 Running a built `hello.arm64` needs no QEMU, root access, or paid signing
-identity. A fresh clone must first build guest binaries with the external
-9front compiler described above; no generated `.arm64` files are committed.
+identity. A fresh checkout restores guest binaries from the checked-in archive.
+
+Install the pinned Python build dependency in an isolated environment first:
 
 ```sh
-sh build-guest.sh   # build fixtures and /boot/boot using the compiler VM
-sh prepare-root.sh  # once, to copy stock binaries from the diskless image
-make test
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-build.txt
+export PATH="$PWD/.venv/bin:$PATH"
+```
+
+After host dependencies are installed, application assembly requires no network:
+
+```sh
+make app           # build dist/9vx.app without an external VM
+make test          # prepare rootfs, run execution probe and kernel tests
 ./run hello.arm64 alpha beta
 ./run hello.arm64 isolate 7 --next hello.arm64 isolate 83
 ./run rootfs/bin/rc -c 'echo rc-started; echo child-two; x=ok; echo $x'
@@ -578,8 +597,8 @@ make test
 ```
 
 `prepare-root.sh` also copies stock `/rc/lib/rcmain` and creates `/env`, `/fd`
-and `/tmp` mount points. It reads the existing image files without starting
-QEMU. Override `NINEFRONT_VM` to select the source image. Run from this
+and `/tmp` mount points. It uses the checked-in ARM64 archive and ignores
+`NINEFRONT_VM`; that variable is only for explicit source rebuilding. Run from this
 directory, or pass `--root /absolute/path/to/rootfs` before the program path.
 The first program path is a host path; subsequent guest exec paths resolve
 inside the guest namespace. Tests use disposable rootfs copies for writes.
