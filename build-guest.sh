@@ -2,7 +2,7 @@
 # Rebuild the fixture using the existing diskless 9front's stock compiler/libc.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-vm=${NINEFRONT_VM:-"$here/../9front-arm64-diskless-20261103"}
+vm=${NINEFRONT_VM:?Set NINEFRONT_VM explicitly to a running ARM64 compiler VM directory}
 stage=$(mktemp -d "$vm/root/usr/glenda/hvf-build.XXXXXX")
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 cp "$here/hello.c" "$stage/hello.c"
