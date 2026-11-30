@@ -1,8 +1,10 @@
 #!/bin/sh
-# Copy stock user space from the existing diskless image; QEMU need not run.
+# Stage only the pinned ARM64 guest inputs; never consult a compiler VM.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-vm=${NINEFRONT_VM:-"$here/../9front-arm64-diskless-20261103"}
+vm=$(mktemp -d)
+trap 'rm -rf "$vm"' EXIT HUP INT TERM
+python3 "$here/guest/9front/arm64/assets.py" root "$vm/root"
 root=${1:-"$here/rootfs"}
 mkdir -p "$root/bin" "$root/rc/lib" "$root/env" "$root/fd" "$root/tmp" "$root/dev" "$root/proc" "$root/srv" "$root/mnt"
 mkdir -p "$root/net" "$root/bin/ndb" "$root/bin/aux"

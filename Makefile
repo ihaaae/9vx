@@ -15,6 +15,11 @@ VXOBJS = $(KBUILD)/vxarm.o $(KBUILD)/vxarm-bridge.o
 RUN = $(VX)/9vx/hvf/main.c
 GOBJS += $(KBUILD)/app.o
 
+# This build is darwin/arm64 + HVF; guest inputs are independent of the backend.
+GUEST_ASSETS = guest/9front/arm64
+GUEST_PROGRAMS = hello.arm64 threadcheck.arm64 netcheck.arm64 syscallcheck.arm64 boot.arm64 os.arm64 acme-ime.arm64
+GUEST_ROOT_PROGRAMS = hello.arm64 boot.arm64 os.arm64
+
 .PHONY: all test test-gui clean
 all: probe run
 
@@ -48,11 +53,8 @@ $(KBUILD)/ui-ime-test.o: $(VX)/9vx/hvf/ui.m $(VX)/9vx/hvf/ui.h acme-ime/bridge.h
 $(KBUILD)/ime-bridge.o: acme-ime/bridge.m acme-ime/bridge.h | $(KBUILD)
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
 
-acme-ime.arm64: acme-ime/ime.c acme-ime/9front.patch acme-ime/frame.patch acme-ime/build.sh
-	sh acme-ime/build.sh
-
 .PHONY: test-acme-ime
-test-acme-ime: run-ime-test acme-ime.arm64 hello.arm64 boot.arm64 os.arm64
+test-acme-ime: run-ime-test acme-ime.arm64 $(GUEST_ROOT_PROGRAMS)
 	python3 test_acme_ime.py
 
 $(KBUILD)/vxarm.o: $(VX)/libvx32/arm64.c $(VX)/libvx32/arm64.h | $(KBUILD)
@@ -111,40 +113,35 @@ $(KBUILD)/app-ime-test.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
 $(KBUILD)/label.o: $(VX)/9vx/hvf/label.S | $(KBUILD)
 	$(CC) -c $< -o $@
 
-hello.arm64: hello.c threadcheck.c netcheck.c syscallcheck.c boot.c os.c abi.s build-guest.sh
+$(GUEST_PROGRAMS): $(GUEST_ASSETS)/assets.tar.gz $(GUEST_ASSETS)/manifest.json $(GUEST_ASSETS)/assets.py hello.c threadcheck.c netcheck.c syscallcheck.c boot.c os.c abi.s build-guest.sh acme-ime/ime.c acme-ime/9front.patch acme-ime/frame.patch acme-ime/build.sh
+	python3 $(GUEST_ASSETS)/assets.py program $@ .
+
+.PHONY: guest-root rebuild-guest
+guest-root: $(GUEST_ROOT_PROGRAMS)
+	sh prepare-root.sh
+
+# Explicit opt-in: these commands use only the VM selected by NINEFRONT_VM.
+rebuild-guest:
 	sh build-guest.sh
+	sh acme-ime/build.sh
 
-threadcheck.arm64: hello.arm64
-	test -s $@ || sh build-guest.sh
-
-netcheck.arm64: hello.arm64
-	test -s $@ || sh build-guest.sh
-
-syscallcheck.arm64: hello.arm64
-	test -s $@ || sh build-guest.sh
-
-boot.arm64: hello.arm64
-	test -s $@ || sh build-guest.sh
-
-os.arm64: hello.arm64
-	test -s $@ || sh build-guest.sh
-
-test: probe run hello.arm64 threadcheck.arm64 netcheck.arm64 syscallcheck.arm64
+test: probe run guest-root threadcheck.arm64 netcheck.arm64 syscallcheck.arm64
+	python3 -m unittest -v test_guest_assets
 	./probe
 	python3 test_run.py
 
-test-gui: run-ui-test
+test-gui: run-ui-test $(GUEST_ROOT_PROGRAMS)
 	python3 test_gui.py
 
 .PHONY: app test-app
-app: run boot.arm64 os.arm64
+app: run $(GUEST_ROOT_PROGRAMS)
 	sh package-app.sh
 
 test-app: app run-ui-test
 	python3 -m unittest -v test_app.DesktopTest
 
 .PHONY: app-ime test-app-ime
-app-ime: run-ime acme-ime.arm64 hello.arm64 boot.arm64 os.arm64
+app-ime: run-ime acme-ime.arm64 $(GUEST_ROOT_PROGRAMS)
 	sh package-app.sh --inline-ime
 
 test-app-ime: app-ime run-ime-test
