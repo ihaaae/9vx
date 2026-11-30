@@ -135,9 +135,13 @@ ARM64 binaries, fonts, rc scripts and Acme support files from the reference
 image. QEMU does **not** need to be running for preparation or execution.
 Only explicit guest recompilation uses a compiler VM.
 
-The native window is resizable: the guest framebuffer follows its content
-size, and rio/Acme receive resize events and relayout. One guest pixel maps to
-one Cocoa point (the existing bitmap font is scaled on Retina displays).
+The native window is resizable: the guest framebuffer follows its backing
+pixel size, and rio/Acme receive resize events and relayout. On Retina, a
+1024×768-point window has a 2048×1536-pixel framebuffer, without enlarging a
+low-resolution image. Mouse input converts points to guest pixels; cursor
+warps and inline IME caret rectangles convert back to points. Backing-scale
+changes also trigger resize. Native cursor images and the fallback preedit
+overlay retain their point sizes.
 Left click selects, **Option-left is middle click** and
 **Command-left is right click**; a three-button mouse also works. In Acme,
 middle-click `Put` to save, or middle-drag a command to execute it. Files live
@@ -214,6 +218,70 @@ of the viewport, and other IMEs still need validation. Candidate coordinates
 follow the returned guest caret, but candidate-list placement has not been
 visually verified. Shipping needs a nonblocking, session-aware transport and
 broader input-method testing. Font coverage remains the same as below.
+
+Fresh roots and app seeds start `acme-start`, selecting locally imported
+plan9port fonts when present, otherwise the existing VGA/WenQuanYi font for
+both regular and fixed-width Acme text. With the bitmap fallback, ASCII stays
+VGA; 21,728 WenQuanYi glyphs cover additional Chinese and punctuation,
+including `你`, `仅`, `单` and `，`. The font uses a 17-pixel line height and
+13-pixel ascent. Coverage is not complete: `𠮷` remains unsupported, and two
+oversized source glyphs (`揾`, `锕`) are deliberately omitted.
+
+`prepare-root.sh` regenerates this font from the checked-in PCF and converter
+under `fonts/wqy14`, including source, licenses and provenance in the seed.
+Preparation needs Python 3 and Pillow (validated with 13.0.0); the installed
+app needs neither. There are no build-time font downloads. Existing profiles
+are preserved: preparing an older root installs the launcher but does not
+change its chosen font. An existing profile can opt in by replacing its
+startup `acme` command with `acme-start`; replacing the app alone does not
+upgrade an existing personal root.
+
+### Local plan9port fonts and Retina
+
+Import the complete cached `16a` and `32a` directories for `PingFangSC-Regular`
+and `IoskeleyMonoNF` from the local plan9port installation:
+
+```sh
+python3 fonts/import-plan9port.py rootfs
+```
+
+An optional second argument names another cache directory; the default is
+`~/Library/Application Support/plan9port/fonts`. The importer checks all
+relative subfont references before copying. It copies the font descriptions
+and subfonts unchanged into `ROOT/lib/font/bit/plan9port`. Neither CoreText nor
+a running fontsrv is needed in the guest. The desktop profile sources
+`/lib/fontenv` before starting rio, selecting PingFang with `16a` on 1×
+displays and `32a` on Retina. Rio terminals and later plain `acme` commands
+inherit that font, rather than reverting to the small VGA default.
+`acme-start` and `acme-ime-start` use the same defaults, with Ioskeley for
+fixed text. Explicit `font` and `fixed` environment settings are preserved.
+These grayscale fonts supply the detail that the 1-bit bitmap fallback lacks;
+the fallback retains its original pixel dimensions and is smaller on Retina.
+
+The inline-IME Acme build also scales its insertion caret like plan9port:
+on Retina its stem is 2 pixels wide and its end caps are 6×6 pixels; 1×
+rendering is unchanged. Two private libframe objects implement the scaled
+mask and matching save/restore rectangle without changing the reference
+library or its ABI. Like font selection, this uses the startup `uiscale`.
+
+The guest environment variable `uiscale` records the **startup** backing scale.
+Stock guest libdraw has no live DPI font switching: moving between 1× and 2×
+displays resizes the framebuffer and updates coordinates, but retains the open
+fonts. Restart the session on the destination display to select the other size.
+Fresh profiles also scale the initial rio window rectangle. Existing profiles
+are preserved; adopt the `uiscale` branches in this repository's `profile` to
+keep the same initial window size in points.
+
+For an existing app root, run the importer against
+`~/Library/Application Support/9vx ARM64/root` (or `9vx ARM64 Inline IME/root`),
+install `fonts/fontenv` as `lib/fontenv` and `fonts/acme-start` as executable
+`bin/acme-start` and `arm64/bin/acme-start`. Add `. /lib/fontenv` before
+`plumber`/`rio` in the user's profile and update its startup command as above.
+Save buffers and restart the session to update rio and its inherited environment;
+existing windows do not change fonts when the profile is edited.
+Packaging deliberately does **not** run the importer or include local caches.
+Font licenses still apply to generated bitmaps; check redistribution rights
+before sharing a root containing PingFang. No font downloads are performed.
 
 As in the original 9vx, the guest user is the macOS login name unless `-u`
 or `user=` names another. A booted terminal whose `/usr/$user` does not exist
@@ -351,7 +419,8 @@ make test-gui   # renders rio/Acme, saves, executes, plumbs, resizes, closes
 make test-app   # packaged launch, persistence, native exit, HJFS restart
 ```
 
-The GUI test uses a disposable root and a separately built `run-ui-test`.
+The GUI test prepares a fresh disposable root through the same script as
+packaging and launches `acme-wqy14` with a separately built `run-ui-test`.
 It feeds AppKit events through the view handlers and captures the real view
 in an offscreen window, without taking focus or warping the user's cursor.
 It does not require system-wide screen recording or input permissions.
@@ -366,6 +435,18 @@ and captures the saved mixed-language text for visual inspection, including
 an explicitly unsupported glyph. A second guest runs a raw console reader to verify
 that preedit/cancellation send no bytes and commit/unmark send text exactly
 once. These protocol calls do not exercise a system IME.
+
+`python3 test_gui.py --hidpi` additionally imports the local font caches into a
+disposable root and tests 1× selection and real Retina backing scale, Chinese
+subfont loads, exact saved input through point-coordinate clicks, preedit,
+2×→1×→2× backing changes, odd-sized resize, editing after resize and clean
+shutdown. It requires the caches above and a Retina display. Add `--inline`
+with `run-ime-test` and `acme-ime.arm64` built to check inline composition,
+the guest-pixel-to-Cocoa-point caret conversion, the rendered insertion caret's
+stem/end-cap dimensions and complete erasure when it moves. Scale transitions are injected
+through the real resize handler; physically moving between monitors and native
+IME candidate panels are not covered. The original bitmap fixtures explicitly
+use a test-only 1× override; production always uses AppKit's backing scale.
 
 `python3 test_gui.py --ime-native` is a separate, opt-in smoke test requiring
 an unlocked desktop, an enabled Doubao Pinyin input source and Apple ABC.
