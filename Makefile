@@ -51,6 +51,10 @@ $(KBUILD)/ime-bridge.o: acme-ime/bridge.m acme-ime/bridge.h | $(KBUILD)
 acme-ime.arm64: acme-ime/ime.c acme-ime/9front.patch acme-ime/frame.patch acme-ime/build.sh
 	sh acme-ime/build.sh
 
+.PHONY: test-acme-ime
+test-acme-ime: run-ime-test acme-ime.arm64 hello.arm64 boot.arm64 os.arm64
+	python3 test_acme_ime.py
+
 $(KBUILD)/vxarm.o: $(VX)/libvx32/arm64.c $(VX)/libvx32/arm64.h | $(KBUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
