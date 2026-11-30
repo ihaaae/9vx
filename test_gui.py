@@ -273,9 +273,199 @@ def main(raw=False):
         print("PASS rio/Acme: typing, Put, commands, emulated-button chords, plumber file routing, resize, IME preedit/cancel/commit, idle, close, all guest pages reclaimed")
 
 
+def hidpi(inline=False):
+    """Local fontsrv cache integration; no proprietary glyphs are test fixtures."""
+    ART.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=HERE / ".amp/in") as temporary:
+        temp = pathlib.Path(temporary)
+        root = temp / "root"
+        subprocess.run(["sh", str(HERE / "prepare-root.sh"), str(root)],
+                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([sys.executable, str(HERE / "fonts/import-plan9port.py"), str(root)], check=True)
+        saved = root / "tmp/retina.txt"
+        original = "I think this is way better than 9front.\n好太多了\nChinese: 台灣中文，僅 單。\n"
+        profile = (HERE / "profile").read_text().replace(
+            "acme-start", "acme-start " + ("-i -I /tmp/acme-ime " if inline else "") +
+            "-c 1 /tmp/retina.txt; /bin/font-check")
+        (root / "usr/glenda/lib/profile").write_text(profile)
+        (root / "tmp/fresh.txt").write_text("New plain acme: 台灣中文\n")
+        # Run from rio's init shell, not Acme's environment: acme-start already
+        # exports its font to its own children, which would hide the regression.
+        trigger = root / "tmp/new-windows"
+        inherited = root / "tmp/inherited-font"
+        fontcheck = root / "arm64/bin/font-check"
+        fontcheck.write_text(
+            "#!/bin/rc\nwhile(! test -e /tmp/new-windows) sleep 1\n"
+            "if(~ $uiscale 2){\n"
+            " window -r 40 40 1240 940 acme -c 1 /tmp/fresh.txt\n"
+            " window -r 1260 40 2000 1460 /bin/font-terminal\n}\n"
+            "if not {\n"
+            " window -r 20 20 620 470 acme -c 1 /tmp/fresh.txt\n"
+            " window -r 630 20 1000 730 /bin/font-terminal\n}\n")
+        fontcheck.chmod(0o755)
+        terminal = root / "arm64/bin/font-terminal"
+        terminal.write_text("#!/bin/rc\necho $font >/tmp/inherited-font\n"
+                            "echo New terminal\necho 台灣中文\nexec rc -i\n")
+        terminal.chmod(0o755)
+        bridge = root / "tmp/acme-ime"
+        if inline:
+            shutil.copy2(HERE / "acme-ime.arm64", root / "arm64/bin/acme-ime")
+            bridge.mkdir()
+            (bridge / "request").touch()
+        control, done = temp / "command", temp / "command.done"
+        # The second run uses AppKit's real backing scale, not the test override.
+        for initial in (1, None):
+            saved.write_text(original)
+            trigger.unlink(missing_ok=True)
+            inherited.unlink(missing_ok=True)
+            env = dict(os.environ, NINEVX_UI_TEST=str(control))
+            env.pop("NINEVX_UI_SCALE", None)
+            if initial:
+                env["NINEVX_UI_SCALE"] = str(initial)
+            if inline:
+                env["NINEVX_ACME_IME"] = str(bridge)
+            label = ("inline-" if inline else "") + ("1x" if initial else "retina")
+            logpath = ART / f"fonts-{label}.log"
+            with logpath.open("w") as log:
+                p = subprocess.Popen([str(HERE / ("run-ime-test" if inline else "run-ui-test")),
+                                      "--gui", "-S", "-u", "glenda", "--root", str(root), "--boot"],
+                                     env=env, stdout=log, stderr=log)
+
+                def cmd(**data):
+                    assert p.poll() is None, logpath
+                    done.unlink(missing_ok=True)
+                    pending = control.with_suffix(".pending")
+                    pending.write_text(json.dumps(data))
+                    pending.rename(control)
+                    wait_for(done.exists)
+                    time.sleep(.15)
+                    return json.loads(done.read_text())
+
+                def click(x, y, middle=False):
+                    for event in (1, 2):
+                        cmd(mouse=event, x=x, y=y, modifiers=(1 << 19) if middle else 0)
+
+                try:
+                    wait_for(lambda: "/tmp/retina.txt" in logpath.read_text())
+                    geometry = cmd(geometry=True)
+                    scale = geometry["scale"]
+                    assert scale == (initial or 2), "Native Retina test requires a 2x display"
+                    wait_for(lambda: cmd(state=True) == {"width": 1024*scale, "height": 768*scale})
+                    size = "16a" if scale == 1 else "32a"
+                    wait_for(lambda: f"PingFangSC-Regular/{size}/x005900.bit" in logpath.read_text())
+                    assert f"IoskeleyMonoNF/{size}/font" in logpath.read_text()
+                    time.sleep(.5)
+                    cmd(capture=str(ART / f"fonts-{label}.png"))
+                    click(70, 170)  # Below the document: append at EOF.
+                    if inline:
+                        from PIL import Image
+                        caret_image = ART / f"caret-{label}.png"
+                        cmd(capture=str(caret_image))
+                        image = Image.open(caret_image).convert("RGB")
+                        density = image.width // 1024
+                        # The blank EOF line isolates the insertion caret from
+                        # glyphs. Its stem is one point wide, with 3-point caps,
+                        # at both 1x and Retina (as in plan9port's libframe).
+                        dark = {(x, y) for y in range(80*density, 220*density)
+                                for x in range(20*density, 80*density)
+                                if max(image.getpixel((x, y))) < 32}
+                        seed = max(dark, key=lambda p: p[1])
+                        component, pending = set(), [seed]
+                        while pending:
+                            x, y = pending.pop()
+                            if (x, y) not in dark or (x, y) in component:
+                                continue
+                            component.add((x, y))
+                            pending.extend(((x-1, y), (x+1, y), (x, y-1), (x, y+1)))
+                        top = min(y for x, y in component)
+                        bottom = max(y for x, y in component)
+                        rows = [sum(y == row for x, y in component) for row in range(top, bottom+1)]
+                        assert rows[:3*density] == [3*density]*(3*density), rows
+                        assert rows[3*density:-3*density] == [density]*(len(rows)-6*density), rows
+                        assert rows[-3*density:] == [3*density]*(3*density), rows
+                        # Moving across a space must erase the entire old
+                        # caret, not just the original unscaled 3-pixel width.
+                        cmd(commit=" ")
+                        moved = ART / f"caret-{label}-moved.png"
+                        cmd(capture=str(moved))
+                        after = Image.open(moved).convert("RGB")
+                        background = image.getpixel((max(x for x, y in component)+4*density, bottom))
+                        assert all(after.getpixel(p) == background for p in component)
+                        cmd(text="\b")
+                    state = cmd(marked="中文預編輯", selection=[0, 5], ime=True)
+                    if inline:
+                        assert state["inline"], state
+                        # The bridge reports guest pixels; NSTextInputClient must
+                        # return points, including a half-point-wide Retina caret.
+                        _, ok, x, y, w, h = map(int, (bridge / "reply").read_text().split())
+                        assert ok == 1
+                        assert state["rect"] == [x/scale, y/scale, w/scale, h/scale], state
+                    else:
+                        assert not saved.read_text().endswith("中文預編輯")
+                    cmd(capture=str(ART / f"fonts-{label}-preedit.png"))
+                    cmd(cancel=True)
+                    assert saved.read_text() == original
+                    cmd(commit="Retina input: 你好，世界！\n")
+                    expected = original + "Retina input: 你好，世界！\n"
+                    click(135, 31, middle=True)  # Putall, in Cocoa points.
+                    wait_for(lambda: saved.read_text() == expected)
+
+                    # Same view size, different backing density; then an odd
+                    # point-size resize catches width/height and rounding bugs.
+                    for factor in (2, 1, 2):
+                        cmd(scale=factor)
+                        wait_for(lambda: cmd(state=True) == {"width": 1024*factor, "height": 768*factor})
+                    cmd(resize=[813, 607])
+                    wait_for(lambda: cmd(state=True) == {"width": 1626, "height": 1214})
+                    cmd(resize=[1024, 768])
+                    wait_for(lambda: cmd(state=True) == {"width": 2048, "height": 1536})
+                    if scale == 2:
+                        click(70, 200)
+                        cmd(commit="After resize: 中文\n")
+                        expected += "After resize: 中文\n"
+                        click(135, 31, middle=True)
+                        wait_for(lambda: saved.read_text() == expected)
+                    cmd(capture=str(ART / f"fonts-{label}-resized.png"))
+
+                    # A later plain acme and a new rc window must inherit the
+                    # startup font without going through the Acme launcher.
+                    cmd(scale=scale)
+                    wait_for(lambda: cmd(state=True) == {"width": 1024*scale, "height": 768*scale})
+                    trigger.touch()
+                    wait_for(lambda: inherited.exists() and inherited.read_text().endswith("\n"))
+                    assert inherited.read_text().strip() == f"/lib/font/bit/plan9port/PingFangSC-Regular/{size}/font", repr(inherited.read_text())
+                    wait_for(lambda: "/tmp/fresh.txt" in logpath.read_text())
+                    time.sleep(1)
+                    fresh = ART / f"fonts-{label}-new-windows.png"
+                    cmd(capture=str(fresh))
+                    from PIL import Image, ImageChops
+                    before = Image.open(ART / f"fonts-{label}.png").convert("RGB")
+                    after = Image.open(fresh).convert("RGB")
+                    density = before.width // 1024
+                    # Same top tag at the same point coordinates; a fallback
+                    # VGA font or the wrong density changes these pixels.
+                    # Exclude rio's border, whose color follows window focus.
+                    box = tuple(v*density for v in (30, 26, 220, 38))
+                    tag = before.crop(box)
+                    assert tag.convert("L").getextrema()[0] < 32
+                    assert ImageChops.difference(tag, after.crop(box)).getbbox() is None
+                    cmd(close=True)
+                    assert p.wait(timeout=15) == 0
+                    trace = logpath.read_text()
+                    assert "pages 16384/16384 free" in trace
+                    assert "9vx panic" not in trace
+                    assert saved.read_text() == expected
+                finally:
+                    if p.poll() is None:
+                        cmd(close=True)
+                        p.wait(timeout=15)
+            print(f"PASS {label}: cached {size}, pixel geometry, mouse/Putall, Unicode, preedit, backing changes, resize, new Acme/rc font inheritance, shutdown")
 
 
 if __name__ == "__main__":
+    if "--hidpi" in sys.argv:
+        hidpi(inline="--inline" in sys.argv)
+        sys.exit(0)
     if "--ime-native" in sys.argv:
         os.environ["NINEVX_UI_NATIVE"] = "1"
     main()
