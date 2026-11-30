@@ -14,6 +14,7 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ART = HERE / ".amp/in/artifacts"
+CHORD0, CHORD1 = 84, 200  # "resize" starts at column 6 of the body (x 33 + 8*6)
 TEXT = "baseline\nhello from Acme on ARM64\nsecond line: 37 + 5\n"
 
 
@@ -200,6 +201,17 @@ def main(raw=False):
                 wait_for(lambda: saved.read_text() == "after resize\n" + TEXT)
                 cmd(capture=str(ART / "acme-resize-edited.png"))
 
+                # Chord with emulated buttons: hold button 1 over "resize",
+                # then tap Option (cut, 1+2), as with a real middle button.
+                cmd(mouse=1, x=CHORD0, y=85)
+                cmd(mouse=6, x=CHORD1, y=85)
+                cmd(flags=1 << 19)
+                cmd(flags=0)
+                cmd(mouse=2, x=CHORD1, y=85)
+                cmd(capture=str(ART / "acme-chord-cut.png"))
+                click(155, 31, middle=True)
+                wait_for(lambda: saved.read_text() == "after \n" + TEXT)
+
                 # Preedit is a host overlay, not temporary edits in Acme.
                 click(60, 85)
                 cmd(text="\x01")
@@ -214,14 +226,14 @@ def main(raw=False):
                 cmd(marked="失焦取消", selection=[0, 4])
                 cmd(blur=True)
                 click(155, 31, middle=True)
-                assert saved.read_text() == "after resize\n" + TEXT
+                assert saved.read_text() == "after \n" + TEXT
 
                 click(60, 85)
                 cmd(text="\x01")
                 cmd(marked="等待確認", selection=[0, 4])
                 committed = "你，你好 / 台灣中文\n仅 单 ， / English 123\n𠮷 (unsupported glyph)\n"
                 cmd(commit=committed)
-                expected = committed + "after resize\n" + TEXT
+                expected = committed + "after \n" + TEXT
                 click(155, 31, middle=True)
                 wait_for(lambda: saved.read_bytes() == expected.encode())
                 # Expand the file and scroll to the start so the Chinese lines

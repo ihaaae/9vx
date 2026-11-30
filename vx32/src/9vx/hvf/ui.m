@@ -212,6 +212,9 @@ keyrune(uint32_t r)
 @property CGImageRef guestImage;
 @property NSCursor *guestCursor;
 @property int buttons;
+@property int kbuttons;
+@property int leftbutton;
+@property NSPoint lastpoint;
 @property NSPoint inputpoint;
 @property NSString *preedit;
 @property NSRange preselection;
@@ -277,7 +280,9 @@ keyrune(uint32_t r)
 
 /*
  * Plan 9 buttons: left 1, middle 2, right 4, wheel 8 and 16.
- * Option-click is middle, Command-click is right.
+ * Option-click is middle, Command-click is right.  As in
+ * osx/screen.c, pressing Option or Command while a button is
+ * held adds that button, so chords work without a 3-button mouse.
  */
 - (void)mouse:(NSEvent*)e wheel:(int)wheel
 {
@@ -293,32 +298,49 @@ keyrune(uint32_t r)
 	if(getenv("NINEVX_UI_TEST") && !injecting)
 		return;
 #endif
-	p = [self convertPoint:e.locationInWindow fromView:nil];
 	t = e.type;
-	if(t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown
-	|| t == NSEventTypeOtherMouseDown){
-		[self cancelComposition];
-		_inputpoint = p;
-	}
-	if(e.buttonNumber == 0)
-		bit = 1;
-	else if(e.buttonNumber == 1)
-		bit = 4;
-	else
-		bit = 2;
-	if(t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown
-	|| t == NSEventTypeOtherMouseDown)
-		_buttons |= bit;
-	if(t == NSEventTypeLeftMouseUp || t == NSEventTypeRightMouseUp
-	|| t == NSEventTypeOtherMouseUp)
-		_buttons &= ~bit;
-	buttons = _buttons;
-	if(buttons&1){
+	if(t == NSEventTypeFlagsChanged){
+		/* A modifier event has no position; the pointer has not moved. */
+		if(_buttons == 0 && _kbuttons == 0)
+			return;
+		p = _lastpoint;
+		_kbuttons = 0;
 		if(e.modifierFlags & NSEventModifierFlagOption)
-			buttons = (buttons&~1)|2;
+			_kbuttons |= 2;
 		if(e.modifierFlags & NSEventModifierFlagCommand)
-			buttons = (buttons&~1)|4;
+			_kbuttons |= 4;
+	}else{
+		p = [self convertPoint:e.locationInWindow fromView:nil];
+		_lastpoint = p;
+		if(t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown
+		|| t == NSEventTypeOtherMouseDown){
+			[self cancelComposition];
+			_inputpoint = p;
+		}
+		if(e.buttonNumber == 0)
+			bit = 1;
+		else if(e.buttonNumber == 1)
+			bit = 4;
+		else
+			bit = 2;
+		if(t == NSEventTypeLeftMouseDown){
+			/* A modified click alone is the other button until released. */
+			if(_buttons == 0 && e.modifierFlags & NSEventModifierFlagOption)
+				bit = 2;
+			else if(_buttons == 0 && e.modifierFlags & NSEventModifierFlagCommand)
+				bit = 4;
+			_leftbutton = bit;
+		}
+		if(t == NSEventTypeLeftMouseUp)
+			bit = _leftbutton;
+		if(t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown
+		|| t == NSEventTypeOtherMouseDown)
+			_buttons |= bit;
+		if(t == NSEventTypeLeftMouseUp || t == NSEventTypeRightMouseUp
+		|| t == NSEventTypeOtherMouseUp)
+			_buttons &= ~bit;
 	}
+	buttons = _buttons|_kbuttons;
 	ev.x = (int)p.x;
 	ev.y = (int)p.y;
 	ev.buttons = buttons|wheel;
@@ -335,6 +357,7 @@ keyrune(uint32_t r)
 - (void)otherMouseDown:(NSEvent*)e { [self mouse:e wheel:0]; }
 - (void)otherMouseUp:(NSEvent*)e { [self mouse:e wheel:0]; }
 - (void)otherMouseDragged:(NSEvent*)e { [self mouse:e wheel:0]; }
+- (void)flagsChanged:(NSEvent*)e { [self mouse:e wheel:0]; }
 
 - (void)scrollWheel:(NSEvent*)e
 {
@@ -659,6 +682,18 @@ keyrune(uint32_t r)
 			eventNumber:0
 			clickCount:1
 			pressure:1];
+		[self mouse:ev wheel:0];
+	}else if(cmd[@"flags"]){
+		ev = [NSEvent keyEventWithType:NSEventTypeFlagsChanged
+			location:NSZeroPoint
+			modifierFlags:[cmd[@"flags"] unsignedIntegerValue]
+			timestamp:0
+			windowNumber:self.window.windowNumber
+			context:nil
+			characters:@""
+			charactersIgnoringModifiers:@""
+			isARepeat:NO
+			keyCode:0];
 		[self mouse:ev wheel:0];
 	}else if(cmd[@"resize"]){
 		size = cmd[@"resize"];
