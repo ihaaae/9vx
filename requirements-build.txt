@@ -1,0 +1,2 @@
+# Font conversion uses Pillow's PCF reader; upgrade with font/GUI validation.
+Pillow==13.0.0

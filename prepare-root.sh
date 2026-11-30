@@ -9,7 +9,7 @@ mkdir -p "$root/net" "$root/bin/ndb" "$root/bin/aux"
 cp "$vm/root/arm64/bin/ndb/csquery" "$root/bin/ndb/"
 cp "$vm/root/arm64/bin/ndb/dnsquery" "$root/bin/ndb/"
 cp "$vm/root/arm64/bin/aux/listen1" "$root/bin/aux/"
-for program in rc echo cat bind sleep ls cp mv rm chmod mkdir date ps test sed ramfs mount unmount rio acme acid basename pwd plumber plumb; do
+for program in rc echo cat bind sleep ls cp mv rm chmod mkdir date ps test sed ramfs mount unmount rio acme acid basename pwd plumber plumb awk; do
     cp "$vm/root/arm64/bin/$program" "$root/bin/$program"
 done
 cp "$vm/root/rc/bin/kill" "$root/bin/kill"
@@ -30,6 +30,7 @@ if [ ! -f "$root/adm/timezone/local" ]; then
 fi
 mkdir -p "$root/lib" "$root/usr/glenda" "$root/mnt/wsys" "$root/mnt/acme" "$root/mnt/temp"
 cp -R "$vm/root/lib/font" "$root/lib/"
+python3 "$here/fonts/wqy14/install.py" "$root"
 cp -R "$vm/root/lib/legal" "$root/lib/"
 cp -R "$vm/root/acme" "$root/"
 mkdir -p "$root/mnt/plumb" "$root/sys/lib" "$root/usr/glenda/lib"
