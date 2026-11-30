@@ -23,6 +23,7 @@ def wait_for(check, timeout=15):
 
 
 class DesktopTest(unittest.TestCase):
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=HERE / ".amp/in")
         self.addCleanup(temp.cleanup)
@@ -39,7 +40,7 @@ class DesktopTest(unittest.TestCase):
         self.root = self.data / "root"
         self.log = self.data / "session.log"
         self.env = dict(os.environ, NINEVX_UI_TEST=str(self.control),
-                        NINEVX_APP_DATA=str(self.temp / "data"))
+                        NINEVX_APP_DATA=str(self.temp / "data"), NINEVX_UI_SCALE="1")
         self.process = None
         self.addCleanup(self.cleanup_process)
 
@@ -55,7 +56,8 @@ class DesktopTest(unittest.TestCase):
         if finder:
             # LaunchServices, the same launch mechanism Finder uses, no shell.
             args = ["open", "-n", "-W", "-g", "--env", "NINEVX_UI_TEST="+str(self.control),
-                    "--env", "NINEVX_APP_DATA="+str(self.temp / "data"), str(self.app)]
+                    "--env", "NINEVX_APP_DATA="+str(self.temp / "data"),
+                    "--env", "NINEVX_UI_SCALE=1", str(self.app)]
         else:
             args = [str(self.exe)]
         self.process = subprocess.Popen(args, cwd="/", env=self.env,
@@ -82,8 +84,13 @@ class DesktopTest(unittest.TestCase):
         self.assertNotIn("9vx panic", trace)
 
     def test_bundle_finder_launch_cancel_quit_and_persistent_root(self):
+        self.data.mkdir(parents=True)
+        (self.data / "plan9.ini").write_text("user=glenda\n")
         self.launch(finder=True)
-        wait_for(lambda: "/lib/font/bit/vga/" in self.log.read_text())
+        wait_for(lambda: "/lib/font/bit/wqy14-vga/unicode.font" in self.log.read_text())
+        fontdir = self.root / "lib/font/bit/wqy14-vga"
+        for name in ("source.pcf", "install.py", "COPYING", "COPYING.FDL", "UPSTREAM-README", "README.md"):
+            self.assertEqual((fontdir / name).read_bytes(), (HERE / "fonts/wqy14" / name).read_bytes())
         time.sleep(1)
         self.command(capture=str(ART / "app-desktop.png"))
         second = subprocess.run([str(self.exe)], cwd="/", env=self.env,
@@ -99,8 +106,19 @@ class DesktopTest(unittest.TestCase):
         marker = self.root / "usr/glenda/keep.txt"
         marker.write_text("persistent personal data\n")
         self.finish(quit=True)
+        # Replacing/reopening an app must not reset a user's font preference.
+        profile = self.root / "usr/glenda/lib/profile"
+        previous_profile = profile.read_text()
+        local_profile = self.root / "usr/glenda/lib/profile.local"
+        font_preference = "font=/lib/font/bit/vga/unicode.font\nfixed=$font\n"
+        local_profile.write_text(font_preference)
+        previous_log = len(self.log.read_text())
         self.launch()
+        wait_for(lambda: "/lib/font/bit/vga/" in self.log.read_text()[previous_log:])
+        self.assertNotIn("/lib/font/bit/wqy14-vga/", self.log.read_text()[previous_log:])
         self.assertEqual(marker.read_text(), "persistent personal data\n")
+        self.assertEqual(profile.read_text(), previous_profile)
+        self.assertEqual(local_profile.read_text(), font_preference)
         self.command(prompt=True)
         self.command(answer=1001)  # Native Shut Down button, not a forced exit.
         self.assertEqual(self.process.wait(timeout=20), 0)
@@ -157,6 +175,8 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual((self.root / "tmp/readback").read_text(), "last-write-7381\n")
         self.assertFalse((self.root / "tmp/persist").exists())
         self.finish(quit=True)
+
+
 
 
 if __name__ == "__main__":
