@@ -1,4 +1,8 @@
-# 9vx ARM64 / Hypervisor.framework port
+# 9vx hosted kernel
+
+The implemented platform is macOS/ARM64 using Hypervisor.framework (HVF),
+running ARM64 9front user programs. Linux/x86-64 using KVM with amd64 9front
+user programs is a planned platform, not an implemented or tested target.
 
 The original 9vx scheduler, process lifecycle, channels, segments and page
 allocator now run natively on macOS. ARM64 9front user programs run in HVF,
@@ -17,9 +21,10 @@ unchanged ancestors, ending at `9d17e4db4a1718a9a6a50c89cc9ca0af149ccd05`.
 A separate relocation commit prefixes the original tree with `vx32/`; the
 following commit records this ARM64 port and the outer build/test/package files.
 Use `git log --follow -- vx32/src/9vx/conf.c` to follow a file across the move.
-The `upstream` remote is `https://github.com/9fans/vx32.git`; there is no project
-publishing remote yet, and plain `git push` is disabled locally. Do not pull
-upstream directly over the prefixed tree without accounting for that relocation.
+The `upstream` remote is `https://github.com/9fans/vx32.git`; `origin` is the
+Amp-hosted project at `https://ampcode.com/@lukeliu/9vx-arm64-hvf`.
+Do not pull upstream directly over the prefixed tree without accounting for
+that relocation.
 
 Generated host executables, `.arm64` fixtures, `kernel-build/`, `dist/`,
 `rootfs/`, debug symbols and `.amp/in/` are excluded. Existing binaries in the
@@ -49,6 +54,30 @@ wrapper with access to the same root. Do not extract over personal data.
 `build-guest.sh` uses its `7c`, `7a`, and `7l`; `prepare-root.sh` selects the
 runtime assets and installs this repository's namespace/profile/boot defaults.
 Neither reference images, authentication material nor personal roots are tracked.
+## Platform boundaries
+
+- `vx32/src/libvx32/` owns CPU execution backends. The current
+  `arm64.{c,h}` and `arm64-bridge.S` implement macOS/ARM64/HVF only. Future
+  Linux/x86-64/KVM code belongs alongside them, not inside HVF conditionals.
+- `vx32/src/9vx/a/` and the portable 9vx sources own processes, memory,
+  channels, devices and scheduling. Guest ABI adapters must remain separate
+  from the CPU execution backend; KVM does not imply booting a 9front kernel.
+- `vx32/src/9vx/hvf/` currently contains both ARM64 ABI adaptation and macOS
+  platform/UI integration. This directory is not portable. Split individual
+  responsibilities when a second platform actually needs them; do not copy
+  its whole launcher or introduce a speculative common backend API now.
+- `guest/9front/arm64/` identifies the guest OS and architecture, not the host
+  hypervisor. Future x86-64 inputs belong in `guest/9front/amd64/` (9front's
+  architecture name), with their own manifest and ABI fixtures. Never reuse
+  ARM64 binaries or runtime roots for that target.
+- The root Makefile and Cocoa packaging currently target macOS/ARM64/HVF.
+  A future Linux build must select its own backend, flags, UI and packaging;
+  it must not inherit Cocoa, Apple signing, HVF's 16 KiB page assumptions or
+  the old VX32 x86 execution engine merely because it runs on x86-64.
+- `kernel-build/`, `rootfs/` and `dist/` remain local outputs for the one
+  implemented target. Before adding another build target, give each target
+  separate object, root and package directories. Personal application data
+  and optional host font caches are never build inputs.
 
 ## Current desktop
 
