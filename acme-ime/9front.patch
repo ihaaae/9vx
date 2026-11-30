@@ -1,0 +1,165 @@
+--- a/acme.c
++++ b/acme.c
+@@ -91,6 +91,9 @@
+ 		break;
+ 	case 'i':
+ 		globalindent[SPACESINDENT] = TRUE;
++		break;
++	case 'I':
++		imedir = EARGF(sysfatal("-I needs a private bridge directory"));
+ 		break;
+ 	case 'l':
+ 		loadfile = ARGF();
+@@ -228,6 +231,7 @@
+ 	flushimage(display, 1);
+ 
+ 	acmeerrorinit();
++	imeinit();
+ 	threadcreate(keyboardthread, nil, STACK);
+ 	threadcreate(mousethread, nil, STACK);
+ 	threadcreate(waitthread, nil, STACK);
+@@ -366,7 +370,8 @@
+ 	Rune r;
+ 	Timer *timer;
+ 	Text *t;
+-	enum { KTimer, KKey, NKALT };
++	char *request;
++	enum { KTimer, KKey, KIme, NKALT };
+ 	static Alt alts[NKALT+1];
+ 
+ 	alts[KTimer].c = nil;
+@@ -375,6 +380,9 @@
+ 	alts[KKey].c = keyboardctl->c;
+ 	alts[KKey].v = &r;
+ 	alts[KKey].op = CHANRCV;
++	alts[KIme].c = cime;
++	alts[KIme].v = &request;
++	alts[KIme].op = cime ? CHANRCV : CHANNOP;
+ 	alts[NKALT].op = CHANEND;
+ 
+ 	timer = nil;
+@@ -382,6 +390,9 @@
+ 	threadsetname("keyboardthread");
+ 	for(;;){
+ 		switch(alt(alts)){
++		case KIme:
++			imerequest(request);
++			break;
+ 		case KTimer:
+ 			timerstop(timer);
+ 			t = typetext;
+@@ -396,7 +407,9 @@
+ 			break;
+ 		case KKey:
+ 		casekeyboard:
++			imecancel(nil);
+ 			typetext = rowtype(&row, r, mouse->xy);
++			imefocus();
+ 			t = typetext;
+ 			if(t!=nil && t->col!=nil && !(r==Kdown || r==Kleft || r==Kright))	/* scrolling doesn't change activecol */
+ 				activecol = t->col;
+@@ -458,6 +471,7 @@
+ 		flushimage(display, 1);
+ 		switch(alt(alts)){
+ 		case MResize:
++			imecancel(nil);
+ 			if(getwindow(display, Refnone) < 0)
+ 				error("attach to window");
+ 			scrlresize();
+@@ -483,6 +497,7 @@
+ 			 */
+ 			m = mousectl->Mouse;
+ 			qlock(&row);
++			imecancel(nil);
+ 			t = rowwhich(&row, m.xy);
+ 
+ 			if((t!=mousetext && t!=nil && t->w!=nil) &&
+@@ -575,6 +590,7 @@
+ 				goto Continue;
+ 			}
+     Continue:
++			imefocus();
+ 			qunlock(&row);
+ 			break;
+ 		}
+--- a/fns.h
++++ b/fns.h
+@@ -1,5 +1,14 @@
+ #pragma	varargck	argpos	warning	2
+ 
++extern char *imedir;
++extern Channel *cime;
++void imeinit(void);
++void imerequest(char*);
++void imefocus(void);
++void imecancel(Text*);
++void imeinvalidate(File*);
++void imeselect(Text*, uint, uint);
++
+ void	warning(Mntdir*, char*, ...);
+ 
+ #define	fbufalloc()	emalloc(BUFSIZE)
+--- a/text.c
++++ b/text.c
+@@ -72,6 +72,7 @@
+ {
+ 	int odx;
+ 
++	imecancel(t);
+ 	if(Dy(r) <= 0)
+ 		r.max.y = r.min.y;
+ 	else if(!fillfringe)
+@@ -97,6 +98,7 @@
+ void
+ textclose(Text *t)
+ {
++	imecancel(t);
+ 	free(t->cache);
+ 	frclear(t, 1);
+ 	filedeltext(t->file, t);
+@@ -1112,6 +1114,7 @@
+ {
+ 	int p0, p1;
+ 
++	imeselect(t, q0, q1);
+ 	/* t->p0 and t->p1 are always right; t->q0 and t->q1 may be off */
+ 	t->q0 = q0;
+ 	t->q1 = q1;
+--- a/file.c
++++ b/file.c
+@@ -73,6 +73,7 @@
+ void
+ fileinsert(File *f, uint p0, Rune *s, uint ns)
+ {
++	imeinvalidate(f);
+ 	if(p0 > f->nc)
+ 		error("internal error: fileinsert");
+ 	if(f->seq > 0)
+@@ -99,6 +100,7 @@
+ void
+ filedelete(File *f, uint p0, uint p1)
+ {
++	imeinvalidate(f);
+ 	if(!(p0<=p1 && p0<=f->nc && p1<=f->nc))
+ 		error("internal error: filedelete");
+ 	if(f->seq > 0)
+@@ -193,6 +195,7 @@
+ 	uint stop;
+ 	Buffer *delta, *epsilon;
+ 
++	imeinvalidate(f);
+ 	if(isundo){
+ 		/* undo; reverse delta onto epsilon, seq decreases */
+ 		delta = &f->delta;
+--- a/mkfile
++++ b/mkfile
+@@ -5,6 +5,9 @@
+ 
+ OFILES=\
+ 	acme.$O\
++	ime.$O\
++	frinit.$O\
++	frdraw.$O\
+ 	addr.$O\
+ 	buff.$O\
+ 	cols.$O\
