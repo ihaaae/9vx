@@ -22,21 +22,24 @@ def wait_for(check, timeout=15):
     raise AssertionError("desktop operation timed out")
 
 
-class DesktopTest(unittest.TestCase):
+class DesktopCase(unittest.TestCase):
+    bundle = "dist/9vx.app"
+    host = "run-ui-test"
+    data_name = "9vx ARM64"
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=HERE / ".amp/in")
         self.addCleanup(temp.cleanup)
         self.temp = pathlib.Path(temp.name)
         self.app = self.temp / "Moved App.app"
-        shutil.copytree(HERE / "dist/9vx.app", self.app)
+        shutil.copytree(HERE / self.bundle, self.app)
         self.exe = self.app / "Contents/MacOS/9vx"
-        shutil.copy2(HERE / "run-ui-test", self.exe)
+        shutil.copy2(HERE / self.host, self.exe)
         subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements",
                         str(HERE / "entitlements.plist"), str(self.app)], check=True,
                        capture_output=True)
         self.control = self.temp / "command"
-        self.data = self.temp / "data/9vx ARM64"
+        self.data = self.temp / "data" / self.data_name
         self.root = self.data / "root"
         self.log = self.data / "session.log"
         self.env = dict(os.environ, NINEVX_UI_TEST=str(self.control),
@@ -83,6 +86,7 @@ class DesktopTest(unittest.TestCase):
         self.assertIn("pages 16384/16384 free", trace)
         self.assertNotIn("9vx panic", trace)
 
+class DesktopTest(DesktopCase):
     def test_bundle_finder_launch_cancel_quit_and_persistent_root(self):
         self.data.mkdir(parents=True)
         (self.data / "plan9.ini").write_text("user=glenda\n")
@@ -177,6 +181,69 @@ class DesktopTest(unittest.TestCase):
         self.finish(quit=True)
 
 
+class InlineDesktopTest(DesktopCase):
+    bundle = "dist/inline/9vx.app"
+    host = "run-ime-test"
+    data_name = "9vx ARM64 Inline IME"
+
+    def test_inline_bundle_launch_commit_restart_and_cleanup(self):
+        seed = self.app / "Contents/Resources/root"
+        profile = seed / "usr/glenda/lib/profile"
+        self.assertIn("acme-ime-start", profile.read_text())
+        # Keep the packaged launcher, fonts and bridge setup. Only provide an
+        # editable fixture rather than Acme's initial directory window.
+        profile.write_text(profile.read_text().replace(
+            "acme-ime-start", "acme-ime-start -c 1 /tmp/inline.txt"))
+        (seed / "tmp/inline.txt").write_text("baseline\n")
+        subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements",
+                        str(HERE / "entitlements.plist"), str(self.app)], check=True,
+                       capture_output=True)
+        self.data.mkdir(parents=True)
+        (self.data / "plan9.ini").write_text("user=glenda\n")
+        bridge = self.root / "tmp/acme-ime"
+        saved = self.root / "tmp/inline.txt"
+        expected = "baseline\n"
+
+        def command(**value):
+            state = self.command(**value)
+            time.sleep(.2)
+            return state
+
+        def click(x, y, middle=False):
+            for event in (1, 2):
+                command(mouse=event, x=x, y=y, modifiers=(1 << 19) if middle else 0)
+
+        for attempt in range(2):
+            if attempt:
+                bridge.mkdir()
+                (bridge / "request").write_text("stale request\n")
+                (bridge / "focus").write_text("stale focus\n")
+            self.launch(finder=True)
+            wait_for(lambda: "/tmp/acme-ime/request" in self.log.read_text())
+            time.sleep(1)
+            self.assertEqual((bridge / "request").read_bytes(), b"")
+            self.assertEqual(bridge.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((bridge / "request").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(saved.read_text(), expected)
+            click(60, 125)
+            state = command(marked="nihao", selection=[0, 5], ime=True)
+            self.assertTrue(state["inline"], state)
+            self.assertEqual(saved.read_text(), expected)
+            command(capture=str(ART / "inline-app-preedit.png"))
+            # A rejected second launch must not clear the live bridge.
+            requests = (bridge / "request").read_bytes()
+            second = subprocess.run([str(self.exe)], cwd="/", env=self.env,
+                                    capture_output=True, timeout=5)
+            self.assertEqual(second.returncode, 1)
+            self.assertIn(b"Another 9vx session", second.stderr)
+            self.assertEqual((bridge / "request").read_bytes(), requests)
+            command(commit="你好")
+            expected += "你好"
+            click(155, 31, middle=True)  # Putall.
+            wait_for(lambda: saved.read_text() == expected)
+            command(capture=str(ART / "inline-app-committed.png"))
+            self.finish()
+            self.assertFalse(bridge.exists())
 
 
 if __name__ == "__main__":

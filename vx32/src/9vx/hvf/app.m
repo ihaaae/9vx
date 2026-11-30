@@ -23,6 +23,9 @@ uibundlemain(int (*run)(int, char**))
 	NSAlert *alert;
 	char *argv[8];
 	int lock, argc, status;
+#ifdef NINEVX_ACME_IME
+	NSURL *bridge;
+#endif
 
 	@autoreleasepool {
 		bundle = NSBundle.mainBundle;
@@ -35,7 +38,11 @@ uibundlemain(int (*run)(int, char**))
 		if(getenv("NINEVX_APP_DATA"))
 			support = [NSURL fileURLWithPath:@(getenv("NINEVX_APP_DATA"))];
 #endif
+#ifdef NINEVX_ACME_IME
+		data = [support URLByAppendingPathComponent:@"9vx ARM64 Inline IME" isDirectory:YES];
+#else
 		data = [support URLByAppendingPathComponent:@"9vx ARM64" isDirectory:YES];
+#endif
 		error = nil;
 		lock = -1;
 		failure = nil;
@@ -57,6 +64,22 @@ uibundlemain(int (*run)(int, char**))
 			|| ![fm moveItemAtURL:pending toURL:root error:&error])
 				failure = error.localizedDescription;
 		}
+#ifdef NINEVX_ACME_IME
+		/* The session lock covers this reserved, disposable bridge directory. */
+		bridge = [root URLByAppendingPathComponent:@"tmp/acme-ime" isDirectory:YES];
+		if(failure == nil){
+			if([fm fileExistsAtPath:bridge.path] && ![fm removeItemAtURL:bridge error:&error])
+				failure = error.localizedDescription;
+			else if(![fm createDirectoryAtURL:bridge withIntermediateDirectories:YES
+				attributes:@{NSFilePosixPermissions: @0700} error:&error])
+				failure = error.localizedDescription;
+			else if(![fm createFileAtPath:[[bridge URLByAppendingPathComponent:@"request"] path]
+				contents:[NSData data] attributes:@{NSFilePosixPermissions: @0600}])
+				failure = @"Could not create the inline IME request file.";
+			else
+				setenv("NINEVX_ACME_IME", bridge.fileSystemRepresentation, 1);
+		}
+#endif
 		if(failure){
 #ifdef NINEVX_UI_TEST
 			if(getenv("NINEVX_UI_TEST")){
@@ -100,6 +123,9 @@ uibundlemain(int (*run)(int, char**))
 		argv[argc++] = (char*)root.fileSystemRepresentation;
 		argv[argc++] = "--boot";
 		status = uimain(argc, argv, run);
+#ifdef NINEVX_ACME_IME
+		[fm removeItemAtURL:bridge error:NULL];
+#endif
 		close(lock);
 		return status;
 	}

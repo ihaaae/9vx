@@ -1,0 +1,2 @@
+#!/bin/rc
+exec acme-start -i -I /tmp/acme-ime $*

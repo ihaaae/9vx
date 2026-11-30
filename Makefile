@@ -141,7 +141,14 @@ app: run boot.arm64 os.arm64
 	sh package-app.sh
 
 test-app: app run-ui-test
-	python3 test_app.py
+	python3 -m unittest -v test_app.DesktopTest
+
+.PHONY: app-ime test-app-ime
+app-ime: run-ime acme-ime.arm64 hello.arm64 boot.arm64 os.arm64
+	sh package-app.sh --inline-ime
+
+test-app-ime: app-ime run-ime-test
+	python3 -m unittest -v test_app.InlineDesktopTest
 
 clean:
 	rm -f probe run run-ui-test run-ime run-ime-test

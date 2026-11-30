@@ -6,8 +6,11 @@
 /probe
 /run
 /run-ui-test
+/run-ime
+/run-ime-test
 /*.arm64
 /*.dSYM/
 __pycache__/
 *.pyc
 .DS_Store
+/.venv/
