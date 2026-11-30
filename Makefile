@@ -30,6 +30,9 @@ run-ui-test: $(RUN) $(VX)/libvx32/arm64.h entitlements.plist $(KOBJS) $(GOBJS) $
 	$(CC) $(CFLAGS) -framework Hypervisor -framework Cocoa -Wl,-dead_strip $(RUN) $(KOBJS) $(filter-out $(KBUILD)/ui.o $(KBUILD)/app.o,$(GOBJS)) $(KBUILD)/ui-test.o $(KBUILD)/app-test.o $(VXOBJS) -o $@
 	codesign --force --sign - --entitlements entitlements.plist $@
 
+acme-ime.arm64: acme-ime/ime.c acme-ime/9front.patch acme-ime/frame.patch acme-ime/build.sh
+	sh acme-ime/build.sh
+
 $(KBUILD)/vxarm.o: $(VX)/libvx32/arm64.c $(VX)/libvx32/arm64.h | $(KBUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 

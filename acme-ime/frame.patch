@@ -1,0 +1,49 @@
+--- a/frinit.c
++++ b/frinit.c
+@@ -31,12 +31,18 @@
+ {
+ 	Image *b;
+ 	Font *ft;
++	char *s;
++	int scale;
+ 
++	/* Match the startup scale used to select Acme's cached fonts. */
++	s = getenv("uiscale");
++	scale = s != nil && strcmp(s, "2") == 0 ? 2 : 1;
++	free(s);
+ 	b = f->display->screenimage;
+ 	ft = f->font;
+ 	if(f->tick != nil)
+ 		freeimage(f->tick);
+-	f->tick = allocimage(f->display, Rect(0, 0, FRTICKW, ft->height), b->chan, 0, DWhite);
++	f->tick = allocimage(f->display, Rect(0, 0, scale*FRTICKW, ft->height), b->chan, 0, DWhite);
+ 	if(f->tick == nil)
+ 		return;
+ 	if(f->tickback)
+@@ -50,10 +56,10 @@
+ 	/* background color */
+ 	draw(f->tick, f->tick->r, display->black, nil, ZP);
+ 	/* vertical line */
+-	draw(f->tick, Rect(FRTICKW/2, 0, FRTICKW/2+1, ft->height), display->white, nil, ZP);
++	draw(f->tick, Rect(scale*(FRTICKW/2), 0, scale*(FRTICKW/2+1), ft->height), display->white, nil, ZP);
+ 	/* box on each end */
+-	draw(f->tick, Rect(0, 0, FRTICKW, FRTICKW), display->white, nil, ZP);
+-	draw(f->tick, Rect(0, ft->height-FRTICKW, FRTICKW, ft->height), display->white, nil, ZP);
++	draw(f->tick, Rect(0, 0, scale*FRTICKW, scale*FRTICKW), display->white, nil, ZP);
++	draw(f->tick, Rect(0, ft->height-scale*FRTICKW, scale*FRTICKW, ft->height), display->white, nil, ZP);
+ }
+ 
+ void
+--- a/frdraw.c
++++ b/frdraw.c
+@@ -146,8 +146,8 @@
+ 
+ 	if(f->ticked==ticked || f->tick==nil || !ptinrect(pt, f->r))
+ 		return;
+-	pt.x--;	/* looks best just left of where requested */
+-	r = Rect(pt.x, pt.y, pt.x+FRTICKW, pt.y+f->font->height);
++	pt.x -= Dx(f->tick->r)/FRTICKW;	/* one logical pixel left */
++	r = Rect(pt.x, pt.y, pt.x+Dx(f->tick->r), pt.y+f->font->height);
+ 	/* can go into left border but not right */
+ 	if(r.max.x > f->r.max.x)
+ 		r.max.x = f->r.max.x;
