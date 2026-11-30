@@ -30,6 +30,24 @@ run-ui-test: $(RUN) $(VX)/libvx32/arm64.h entitlements.plist $(KOBJS) $(GOBJS) $
 	$(CC) $(CFLAGS) -framework Hypervisor -framework Cocoa -Wl,-dead_strip $(RUN) $(KOBJS) $(filter-out $(KBUILD)/ui.o $(KBUILD)/app.o,$(GOBJS)) $(KBUILD)/ui-test.o $(KBUILD)/app-test.o $(VXOBJS) -o $@
 	codesign --force --sign - --entitlements entitlements.plist $@
 
+# Explicit experimental builds; normal run/app never link the Acme bridge.
+run-ime: $(RUN) $(VX)/libvx32/arm64.h entitlements.plist $(KOBJS) $(GOBJS) $(VXOBJS) $(KBUILD)/ui-ime.o $(KBUILD)/app-ime.o $(KBUILD)/ime-bridge.o
+	$(CC) $(CFLAGS) -framework Hypervisor -framework Cocoa -Wl,-dead_strip $(RUN) $(KOBJS) $(filter-out $(KBUILD)/ui.o $(KBUILD)/app.o,$(GOBJS)) $(KBUILD)/ui-ime.o $(KBUILD)/app-ime.o $(KBUILD)/ime-bridge.o $(VXOBJS) -o $@
+	codesign --force --sign - --entitlements entitlements.plist $@
+
+run-ime-test: $(RUN) $(VX)/libvx32/arm64.h entitlements.plist $(KOBJS) $(GOBJS) $(VXOBJS) $(KBUILD)/ui-ime-test.o $(KBUILD)/app-ime-test.o $(KBUILD)/ime-bridge.o
+	$(CC) $(CFLAGS) -framework Hypervisor -framework Cocoa -Wl,-dead_strip $(RUN) $(KOBJS) $(filter-out $(KBUILD)/ui.o $(KBUILD)/app.o,$(GOBJS)) $(KBUILD)/ui-ime-test.o $(KBUILD)/app-ime-test.o $(KBUILD)/ime-bridge.o $(VXOBJS) -o $@
+	codesign --force --sign - --entitlements entitlements.plist $@
+
+$(KBUILD)/ui-ime.o: $(VX)/9vx/hvf/ui.m $(VX)/9vx/hvf/ui.h acme-ime/bridge.h
+	$(CC) $(CFLAGS) -fobjc-arc -DNINEVX_ACME_IME -Iacme-ime -c $< -o $@
+
+$(KBUILD)/ui-ime-test.o: $(VX)/9vx/hvf/ui.m $(VX)/9vx/hvf/ui.h acme-ime/bridge.h
+	$(CC) $(CFLAGS) -fobjc-arc -DNINEVX_ACME_IME -DNINEVX_UI_TEST -Iacme-ime -c $< -o $@
+
+$(KBUILD)/ime-bridge.o: acme-ime/bridge.m acme-ime/bridge.h | $(KBUILD)
+	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
+
 acme-ime.arm64: acme-ime/ime.c acme-ime/9front.patch acme-ime/frame.patch acme-ime/build.sh
 	sh acme-ime/build.sh
 
@@ -80,6 +98,12 @@ $(KBUILD)/app.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
 $(KBUILD)/app-test.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
 	$(CC) $(CFLAGS) -fobjc-arc -DNINEVX_UI_TEST -c $< -o $@
 
+$(KBUILD)/app-ime.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
+	$(CC) $(CFLAGS) -fobjc-arc -DNINEVX_ACME_IME -c $< -o $@
+
+$(KBUILD)/app-ime-test.o: $(VX)/9vx/hvf/app.m $(VX)/9vx/hvf/ui.h
+	$(CC) $(CFLAGS) -fobjc-arc -DNINEVX_ACME_IME -DNINEVX_UI_TEST -c $< -o $@
+
 $(KBUILD)/label.o: $(VX)/9vx/hvf/label.S | $(KBUILD)
 	$(CC) -c $< -o $@
 
@@ -116,5 +140,5 @@ test-app: app run-ui-test
 	python3 test_app.py
 
 clean:
-	rm -f probe run run-ui-test
+	rm -f probe run run-ui-test run-ime run-ime-test
 	rm -rf probe.dSYM run.dSYM run-ui-test.dSYM $(KBUILD)

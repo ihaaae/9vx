@@ -570,7 +570,7 @@ events(void)
 		while(uievent(&e)){
 			switch(e.kind){
 			case UiMouse:
-				mousetrack(e.x, e.y, e.buttons, now);
+				mousetrack(e.x, e.y, e.buttons, e.msec ? e.msec : now);
 				break;
 			case UiKey:
 				kbdputc(kbdq, e.rune);

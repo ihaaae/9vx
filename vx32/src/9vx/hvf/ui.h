@@ -22,6 +22,7 @@ struct UiEvent
 	int	y;
 	int	buttons;
 	uint32_t	rune;
+	uint32_t	msec;	/* Optional native mouse timestamp for IME focus acknowledgement. */
 };
 
 extern int	uienabled;

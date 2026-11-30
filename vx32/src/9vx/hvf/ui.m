@@ -14,6 +14,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include "ui.h"
+#ifdef NINEVX_ACME_IME
+#import "bridge.h"
+#endif
 
 typedef struct Eventnode Eventnode;
 struct Eventnode
@@ -227,6 +230,9 @@ keyrune(uint32_t r)
 @property CGFloat testScale;
 @property NSPoint lastWarp;
 #endif
+#ifdef NINEVX_ACME_IME
+@property AcmeIME *acmeIME;
+#endif
 @end
 
 @implementation NineView
@@ -267,6 +273,9 @@ keyrune(uint32_t r)
 	UiEvent e = {.kind = UiResize};
 
 	(void)notification;
+#ifdef NINEVX_ACME_IME
+	[self cancelComposition];
+#endif
 	e.x = (int)round(self.bounds.size.width * [self guestScale]);
 	e.y = (int)round(self.bounds.size.height * [self guestScale]);
 	enqueue(e);
@@ -288,6 +297,10 @@ keyrune(uint32_t r)
 	CGContextSetInterpolationQuality(c, kCGInterpolationNone);
 	CGContextDrawImage(c, NSRectToCGRect(self.bounds), _guestImage);
 	CGContextRestoreGState(c);
+#ifdef NINEVX_ACME_IME
+	if(_acmeIME.active)
+		return;
+#endif
 	if([self hasMarkedText]){
 		NSRect box = [self preeditRect];
 		NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:4 yRadius:4];
@@ -325,6 +338,12 @@ keyrune(uint32_t r)
 	if(getenv("NINEVX_UI_TEST") && !injecting)
 		return;
 #endif
+	#ifdef NINEVX_ACME_IME
+	if(!_acmeIME)
+		_acmeIME = [AcmeIME new];
+	if(_acmeIME.active)
+		[self cancelComposition];
+	#endif
 	t = e.type;
 	if(t == NSEventTypeFlagsChanged){
 		/* A modifier event has no position; the pointer has not moved. */
@@ -371,6 +390,12 @@ keyrune(uint32_t r)
 	ev.x = (int)floor(p.x * [self guestScale]);
 	ev.y = (int)floor(p.y * [self guestScale]);
 	ev.buttons = buttons|wheel;
+#ifdef NINEVX_ACME_IME
+	ev.msec = (uint32_t)(uint64_t)(NSProcessInfo.processInfo.systemUptime*1000);
+	if(ev.msec == _acmeIME.mouseStamp || ev.msec == 0)
+		ev.msec++;
+	_acmeIME.mouseStamp = ev.msec;
+#endif
 	enqueue(ev);
 }
 
@@ -455,6 +480,12 @@ keyrune(uint32_t r)
 	_preedit = next;
 	_preselection.location = MIN(next.length, replacement.location + MIN(selection.location, text.length));
 	_preselection.length = MIN(selection.length, next.length-_preselection.location);
+#ifdef NINEVX_ACME_IME
+	if(next.length == 0)
+		[_acmeIME cancel];
+	else if([_acmeIME mark:_preedit selection:_preselection] < 0)
+		[self cancelComposition];
+#endif
 	[self.inputContext invalidateCharacterCoordinates];
 	[self setNeedsDisplay:YES];
 }
@@ -468,6 +499,9 @@ keyrune(uint32_t r)
 
 - (void)cancelComposition
 {
+#ifdef NINEVX_ACME_IME
+	[_acmeIME cancel];
+#endif
 	[self clearComposition];
 	[self.inputContext discardMarkedText];
 }
@@ -475,6 +509,11 @@ keyrune(uint32_t r)
 - (void)unmarkText
 {
 	/* Unmark commits the existing marked text; cancellation is separate. */
+#ifdef NINEVX_ACME_IME
+	if(_acmeIME.active)
+		[_acmeIME commit:_preedit];
+	else
+#endif
 	[self sendText:_preedit keys:NO];
 	[self clearComposition];
 }
@@ -484,6 +523,11 @@ keyrune(uint32_t r)
 	NSString *text = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
 
 	(void)replacement;
+#ifdef NINEVX_ACME_IME
+	if(_acmeIME.active)
+		[_acmeIME commit:text];
+	else
+#endif
 	[self sendText:text keys:NO];
 	[self clearComposition];
 }
@@ -534,6 +578,15 @@ keyrune(uint32_t r)
 
 - (NSRect)preeditRect
 {
+#ifdef NINEVX_ACME_IME
+	if(_acmeIME.active){
+		NSRect caret = _acmeIME.caret;
+		caret.origin = [self guestToView:caret.origin];
+		caret.size.width /= [self guestScale];
+		caret.size.height /= [self guestScale];
+		return caret;
+	}
+#endif
 	NSSize available = NSMakeSize(MAX(1, self.bounds.size.width-32), MAX(1, self.bounds.size.height-28));
 	NSRect text = [[self preeditDisplay] boundingRectWithSize:available
 		options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading];
@@ -768,6 +821,10 @@ keyrune(uint32_t r)
 			@"active": @(NSApp.active),
 			@"keyWindow": @(self.window.keyWindow),
 			@"contextActive": @(NSTextInputContext.currentInputContext == self.inputContext),
+#ifdef NINEVX_ACME_IME
+			@"inline": @(_acmeIME.active),
+			@"mouseStamp": @(_acmeIME.mouseStamp),
+#endif
 		};
 	}
 	[[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL]
