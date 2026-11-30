@@ -143,6 +143,78 @@ Left click selects, **Option-left is middle click** and
 middle-click `Put` to save, or middle-drag a command to execute it. Files live
 under `rootfs`; e.g. guest `/usr/luke/file` is `rootfs/usr/luke/file`.
 
+The GUI has a prototype macOS IME adapter, using the same `NSTextInputClient`
+entry points as plan9port's devdraw. Unconfirmed text stays in a Cocoa overlay;
+only confirmed Unicode text enters the guest keyboard stream. Unlike
+plan9port's temporary text plus synthetic backspaces, this also works for raw
+input readers that cannot undo received bytes. Clicking in the guest or losing
+window focus cancels the pending composition. Option/Command mouse chords
+retain their existing behavior.
+
+The overlay and system candidate anchor sit near the last click, constrained
+to the host view; they do not track the guest's text caret. Re-conversion of
+already committed text and Plan 9 compose are not implemented. Apple
+Chinese/Japanese/Korean IMEs and physical keyboard delivery have not yet been
+validated.
+
+### Opt-in Acme inline IME experiment
+
+`make test-acme-ime` builds a separate `run-ime-test` host and uses the pinned
+`acme-ime.arm64`, patched using `acme-ime/9front.patch`. Only rebuilding that
+guest binary requires the explicitly selected compiler VM; the test itself
+runs entirely in 9vx. `make run-ime` builds the
+interactive host without test controls. Neither `make app` nor the normal
+`run` links this bridge, and no personal root is changed.
+
+`make app-ime` builds the self-contained experimental bundle at
+`dist/inline/9vx.app` (bundle ID `org.9vx.arm64.inline-ime`). Double-clicking
+it starts the patched Acme with the Chinese font and creates the private
+bridge automatically; no environment variables or Terminal are needed.
+It uses `~/Library/Application Support/9vx ARM64 Inline IME/root`, separate
+from the normal app's data, and does not copy or modify existing personal
+files. The reserved `tmp/acme-ime` directory is reset under the session lock
+on launch and removed on normal shutdown. `make test-app-ime` checks bundle
+launch, inline composition/commit, restart persistence, stale-bridge cleanup
+and rejection of a second session without disturbing the first.
+
+Acme paints preedit into a temporary libframe frame, leaving its `File`,
+selection and undo log alone. Confirmation replaces the selected runes in one
+undo group. The adapter uses the mouse timestamp actually received by Acme
+to acknowledge a destination; an overlapping rio terminal is not mistaken
+for Acme merely because its coordinates match. Tags, directories and windows
+whose event file is owned by another program use the normal host overlay.
+Mouse movement, resize, window close, document edits and selection changes
+invalidate the pending inline session; rejected sessions are not replayed
+into the keyboard stream.
+
+The test uses a disposable root with a private mode-0700 `/tmp/acme-ime`
+directory and an empty mode-0600 `request` file. For a manual session, set
+`NINEVX_ACME_IME` to that directory's **host absolute path**, run `run-ime`,
+and start the patched Acme with `-I /tmp/acme-ime` in the guest. Use a fresh
+directory per session and only one patched Acme process per bridge. The
+test script contains the complete profile, font arguments and launch setup.
+
+The suite observes Acme's public file interface and actual saved files:
+preedit updates/cancellation, selected Chinese and ASCII, Put during
+composition, atomic Undo/Redo, supplementary Unicode, external edit and
+selection invalidation, wrapping, resize, window switching/closing, and
+zero preedit bytes in an overlapping raw terminal. It also checks shutdown
+page reclamation. `python3 test_acme_ime.py --native` uses the installed
+Doubao Pinyin IME and ABC dead keys through IMK on an unlocked desktop,
+restoring the original input source afterwards. Events are generated inside
+the app, not delivered from a physical keyboard; captures include the Acme
+view, not the system's separate candidate-list window.
+
+This is a feasibility prototype, not the default implementation. The file
+bridge synchronously waits up to one second per request on Cocoa's main
+thread, with another request for cleanup on failure. A failed or timed-out
+commit beeps and is not retried, so input can be lost rather than duplicated.
+Timeout/recovery, sustained typing latency, very long preedit at the bottom
+of the viewport, and other IMEs still need validation. Candidate coordinates
+follow the returned guest caret, but candidate-list placement has not been
+visually verified. Shipping needs a nonblocking, session-aware transport and
+broader input-method testing. Font coverage remains the same as below.
+
 As in the original 9vx, the guest user is the macOS login name unless `-u`
 or `user=` names another. A booted terminal whose `/usr/$user` does not exist
 gets a copy of `/usr/glenda`, which holds the default profile and plumbing.
@@ -287,8 +359,24 @@ It checks twelve screen replacements at 800×600, 1200×800 and 1024×768,
 then edits and saves again. Physical edge-dragging and multi-monitor/fullscreen
 transitions are not covered by this automated test.
 The normal `run` binary contains no test-control channel. Artifacts are in
-`.amp/in/artifacts/`. This verifies the app input path, not physical mouse
-hardware, macOS input-method composition or OS-wide event delivery.
+`.amp/in/artifacts/`. The default test also calls the text-input protocol to
+check preedit replacement/selection, cancellation, exact committed UTF-8, and
+overlay bounds at 320×240. It checks WQY subfont loads for Chinese/punctuation
+and captures the saved mixed-language text for visual inspection, including
+an explicitly unsupported glyph. A second guest runs a raw console reader to verify
+that preedit/cancellation send no bytes and commit/unmark send text exactly
+once. These protocol calls do not exercise a system IME.
+
+`python3 test_gui.py --ime-native` is a separate, opt-in smoke test requiring
+an unlocked desktop, an enabled Doubao Pinyin input source and Apple ABC.
+It brings up a visible test window and feeds CG-backed key events into that
+view (no global event injection). It checks real IME `ni` → Escape,
+`ni` → Space twice, ABC Option-E
+then E, and exact `你你é` bytes saved by Acme. It restores the input source and
+previous foreground application on normal completion. The ordinary synthetic
+`NSEvent` text fixtures bypass IMK, so they cannot substitute for this test.
+Neither test covers physical keyboard/mouse delivery or the system candidate
+panel's visual placement; view captures include only the app-owned overlay.
 
 ## Memory and process capacity
 
@@ -537,7 +625,8 @@ modification, legacy records, signed seek offsets and invalid-call notes.
 `sh build-guest.sh` rebuilds all fixtures using the reference compiler.
 
 Known limits: no swap/pager or complete ARM64 breakpoint/stepping support.
-Memory exhaustion still panics. The GUI has no IME/Plan 9 compose support.
+Memory exhaustion still panics. GUI IME support is a prototype with approximate
+candidate positioning; Plan 9 compose remains unsupported.
 
 ### Remaining work by owner
 
@@ -550,7 +639,7 @@ should be addressed in their owning layer, not added to VX:
 | --- | --- |
 | Remaining debugger operations | 9vx ARM64 trap/devproc adapter; registers work, but kernel registers, watchpoints and breakpoint/stepping workflows remain unsupported |
 | Remaining historical configuration | 9vx hosted startup/devices; conf.c is reused, but cpulimit and ether configuration are explicitly unsupported |
-| Compose and IME | Original latin1 input logic + Cocoa input adapter; affects composed and Chinese text input, not execution |
+| Compose and IME | Cocoa IME prototype handles preedit/commit; exact guest caret positioning, broader IME validation and original latin1 compose remain open |
 | Distribution and root upgrades | Local standalone `.app` is built and tested; notarization, older-macOS compatibility and automatic personal-root migration are not implemented |
 | Additional filesystem shutdown | Window-close/Quit safely halts the managed HJFS root and syncs host images; arbitrary user-started filesystem servers need their own shutdown integration |
 | Additional historical filesystem boot payloads | ARM64 guest programs/boot dispatch; HJFS and ISO tests do not validate bzfs/kfs/fossil/venti |
