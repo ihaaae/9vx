@@ -145,6 +145,12 @@ while(){
                         mark(text)
                         assert body(wid) == original
                         assert dot(wid) == (5, 7)
+                    # Modifier presses/releases without a mouse chord must
+                    # preserve the pending text, including dead-key preedit.
+                    for flags in (0, 1 << 19, 0, 1 << 17, 0, 1 << 18, 0, 1 << 20, 0):
+                        state = cmd(flags=flags, ime=True)
+                        assert state["inline"] and state["marked"] == "ni", state
+                        assert state["selection"] == [0, 2], state
                     cmd(capture=str(ART / "inline-preedit.png"))
                     guest(f"echo put >/mnt/acme/{wid}/ctl")
                     assert saved.read_text() == original

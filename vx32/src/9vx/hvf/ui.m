@@ -338,17 +338,18 @@ keyrune(uint32_t r)
 	if(getenv("NINEVX_UI_TEST") && !injecting)
 		return;
 #endif
+	t = e.type;
+	/* A modifier alone is not a mouse gesture and must preserve preedit. */
+	if(t == NSEventTypeFlagsChanged && _buttons == 0 && _kbuttons == 0)
+		return;
 	#ifdef NINEVX_ACME_IME
 	if(!_acmeIME)
 		_acmeIME = [AcmeIME new];
 	if(_acmeIME.active)
 		[self cancelComposition];
 	#endif
-	t = e.type;
 	if(t == NSEventTypeFlagsChanged){
 		/* A modifier event has no position; the pointer has not moved. */
-		if(_buttons == 0 && _kbuttons == 0)
-			return;
 		p = _lastpoint;
 		_kbuttons = 0;
 		if(e.modifierFlags & NSEventModifierFlagOption)

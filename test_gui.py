@@ -58,7 +58,9 @@ def native_ime(cmd, click, saved):
             assert cmd(ime=True)["marked"] == ""
         cmd(inputSource="com.apple.keylayout.ABC")
         cmd(key="", keycode=14, modifiers=1 << 19)  # Option-E
-        assert cmd(ime=True)["marked"]
+        marked = cmd(ime=True)["marked"]
+        assert marked
+        assert cmd(flags=0, ime=True)["marked"] == marked  # Release Option.
         cmd(key="e", keycode=14)
         click(155, 31, middle=True)
         wait_for(lambda: saved.read_bytes() == "baseline\n你你é".encode())
