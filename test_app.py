@@ -86,12 +86,51 @@ class DesktopCase(unittest.TestCase):
         self.assertIn("pages 16384/16384 free", trace)
         self.assertNotIn("9vx panic", trace)
 
+    def check_bundled_fonts(self):
+        seed = self.app / "Contents/Resources/root"
+        self.assertFalse((seed / "lib/font/bit/plan9port").exists())
+        fonts = seed / "lib/font/bit/microhei"
+        for name in ("wqy-microhei.ttc", "LICENSE_Apache2.txt", "AUTHORS.txt"):
+            self.assertEqual((fonts / name).read_bytes(), (HERE / "fonts/microhei" / name).read_bytes())
+        for family in ("regular", "mono"):
+            small = (fonts / family / "16a/font").read_text().splitlines()[0]
+            large = (fonts / family / "32a/font").read_text().splitlines()[0]
+            self.assertEqual(tuple(map(int, large.split())), tuple(2*int(v) for v in small.split()))
+        inline = self.host == "run-ime-test"
+        launcher = "acme-ime-start" if inline else "acme-start"
+        profile = seed / "usr/glenda/lib/profile"
+        profile.write_text(profile.read_text().replace(
+            launcher, launcher+" -c 1 /tmp/default-fonts.txt"))
+        (seed / "tmp/default-fonts.txt").write_text(
+            "Fresh installation: HiDPI defaults\n"
+            "繁體中文：你好，台灣。简体中文：你好，世界。\n"
+            "Proportional: Wi iii WWW / accents: café\n")
+        subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements",
+                        str(HERE / "entitlements.plist"), str(self.app)], check=True,
+                       capture_output=True)
+        self.data.mkdir(parents=True)
+        (self.data / "plan9.ini").write_text("user=glenda\n")
+        for scale in (1, 2):
+            with self.subTest(scale=scale):
+                previous = len(self.log.read_text()) if self.log.exists() else 0
+                self.env["NINEVX_UI_SCALE"] = str(scale)
+                self.launch()
+                wait_for(lambda: f"/microhei/regular/{16*scale}a/005900.bit" in self.log.read_text()[previous:])
+                self.assertEqual(self.command(state=True), {"width": 1024*scale, "height": 768*scale})
+                time.sleep(.5)
+                label = "inline-" if inline else ""
+                self.command(capture=str(ART / f"bundled-{label}app-{scale}x.png"))
+                self.finish()
+
 class DesktopTest(DesktopCase):
+    def test_bundled_fonts_at_both_densities(self):
+        self.check_bundled_fonts()
+
     def test_bundle_finder_launch_cancel_quit_and_persistent_root(self):
         self.data.mkdir(parents=True)
         (self.data / "plan9.ini").write_text("user=glenda\n")
         self.launch(finder=True)
-        wait_for(lambda: "/lib/font/bit/wqy14-vga/unicode.font" in self.log.read_text())
+        wait_for(lambda: "/lib/font/bit/microhei/regular/16a/font" in self.log.read_text())
         fontdir = self.root / "lib/font/bit/wqy14-vga"
         for name in ("source.pcf", "install.py", "COPYING", "COPYING.FDL", "UPSTREAM-README", "README.md"):
             self.assertEqual((fontdir / name).read_bytes(), (HERE / "fonts/wqy14" / name).read_bytes())
@@ -119,7 +158,7 @@ class DesktopTest(DesktopCase):
         previous_log = len(self.log.read_text())
         self.launch()
         wait_for(lambda: "/lib/font/bit/vga/" in self.log.read_text()[previous_log:])
-        self.assertNotIn("/lib/font/bit/wqy14-vga/", self.log.read_text()[previous_log:])
+        self.assertNotIn("/lib/font/bit/microhei/", self.log.read_text()[previous_log:])
         self.assertEqual(marker.read_text(), "persistent personal data\n")
         self.assertEqual(profile.read_text(), previous_profile)
         self.assertEqual(local_profile.read_text(), font_preference)
@@ -186,6 +225,9 @@ class InlineDesktopTest(DesktopCase):
     host = "run-ime-test"
     data_name = "9vx ARM64 Inline IME"
 
+    def test_bundled_fonts_at_both_densities(self):
+        self.check_bundled_fonts()
+
     def test_inline_bundle_launch_commit_restart_and_cleanup(self):
         seed = self.app / "Contents/Resources/root"
         profile = seed / "usr/glenda/lib/profile"
@@ -225,7 +267,7 @@ class InlineDesktopTest(DesktopCase):
             self.assertEqual(bridge.stat().st_mode & 0o777, 0o700)
             self.assertEqual((bridge / "request").stat().st_mode & 0o777, 0o600)
             self.assertEqual(saved.read_text(), expected)
-            click(60, 125)
+            click(60, 200)  # Below both lines: append at EOF after each restart.
             state = command(marked="nihao", selection=[0, 5], ime=True)
             self.assertTrue(state["inline"], state)
             self.assertEqual(saved.read_text(), expected)

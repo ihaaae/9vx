@@ -4,9 +4,9 @@ size=16a
 if(~ $uiscale 2) size=32a
 if(~ $#font 0){
 	font=/lib/font/bit/plan9port/PingFangSC-Regular/$size/font
-	if(! test -f $font) font=/lib/font/bit/wqy14-vga/unicode.font
+	if(! test -f $font) font=/lib/font/bit/microhei/regular/$size/font
 }
 if(~ $#fixed 0){
 	fixed=/lib/font/bit/plan9port/IoskeleyMonoNF/$size/font
-	if(! test -f $fixed) fixed=$font
+	if(! test -f $fixed) fixed=/lib/font/bit/microhei/mono/$size/font
 }

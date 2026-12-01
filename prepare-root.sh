@@ -33,6 +33,7 @@ fi
 mkdir -p "$root/lib" "$root/usr/glenda" "$root/mnt/wsys" "$root/mnt/acme" "$root/mnt/temp"
 cp -R "$vm/root/lib/font" "$root/lib/"
 python3 "$here/fonts/wqy14/install.py" "$root"
+python3 "$here/fonts/microhei/install.py" "$root"
 cp "$here/fonts/fontenv" "$root/lib/fontenv"
 for bin in bin arm64/bin; do
     cp "$here/fonts/acme-start" "$root/$bin/acme-start"

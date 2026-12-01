@@ -126,7 +126,7 @@ rebuild-guest:
 	sh acme-ime/build.sh
 
 test: probe run guest-root threadcheck.arm64 netcheck.arm64 syscallcheck.arm64
-	python3 -m unittest -v test_guest_assets
+	python3 -m unittest -v test_guest_assets test_fonts
 	./probe
 	python3 test_run.py
 

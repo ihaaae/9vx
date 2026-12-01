@@ -220,17 +220,29 @@ visually verified. Shipping needs a nonblocking, session-aware transport and
 broader input-method testing. Font coverage remains the same as below.
 
 Fresh roots and app seeds start `acme-start`, selecting locally imported
-plan9port fonts when present, otherwise the existing VGA/WenQuanYi font for
-both regular and fixed-width Acme text. With the bitmap fallback, ASCII stays
-VGA; 21,728 WenQuanYi glyphs cover additional Chinese and punctuation,
+plan9port fonts when present, otherwise the bundled WenQuanYi Micro Hei
+regular and monospace outline faces. Both faces are rasterized as grayscale
+Plan 9 fonts at 16 pixels for 1× displays and 32 pixels for Retina/2× displays.
+Clean installations therefore have HiDPI defaults without personal font caches,
+host font services or network access. The source TTC is distributed under its
+Apache 2.0 option, with original notices, provenance and converter under
+`fonts/microhei/` and in each application seed. Explicit user `font` and `fixed`
+settings take precedence; otherwise each face independently prefers its local
+PingFang SC or Ioskeley Mono cache before the bundled face. The 32-pixel fonts
+are rendered from outlines, not enlarged low-resolution bitmaps.
+
+The existing `acme-wqy14` launcher remains available for the legacy bitmap
+font and its regression fixtures. With that font, ASCII stays VGA;
+21,728 WenQuanYi glyphs cover additional Chinese and punctuation,
 including `你`, `仅`, `单` and `，`. The font uses a 17-pixel line height and
 13-pixel ascent. Coverage is not complete: `𠮷` remains unsupported, and two
 oversized source glyphs (`揾`, `锕`) are deliberately omitted.
 
-`prepare-root.sh` regenerates this font from the checked-in PCF and converter
-under `fonts/wqy14`, including source, licenses and provenance in the seed.
-Preparation needs Python 3 and Pillow (validated with 13.0.0); the installed
-app needs neither. There are no build-time font downloads. Existing profiles
+`prepare-root.sh` regenerates both font families from the checked-in sources
+and converters under `fonts/`, including licenses and provenance in the seed.
+Preparation needs Python 3, Pillow and FontTools pinned in
+`requirements-build.txt`; the installed app needs none of these.
+There are no build-time font downloads. Existing profiles
 are preserved: preparing an older root installs the launcher but does not
 change its chosen font. An existing profile can opt in by replacing its
 startup `acme` command with `acme-start`; replacing the app alone does not
@@ -256,7 +268,8 @@ inherit that font, rather than reverting to the small VGA default.
 `acme-start` and `acme-ime-start` use the same defaults, with Ioskeley for
 fixed text. Explicit `font` and `fixed` environment settings are preserved.
 These grayscale fonts supply the detail that the 1-bit bitmap fallback lacks;
-the fallback retains its original pixel dimensions and is smaller on Retina.
+the bundled Micro Hei fallback also supplies density-matched grayscale glyphs.
+The optional legacy VGA/WenQuanYi bitmap font retains its original dimensions.
 
 The inline-IME Acme build also scales its insertion caret like plan9port:
 on Retina its stem is 2 pixels wide and its end caps are 6×6 pixels; 1×
@@ -447,6 +460,13 @@ stem/end-cap dimensions and complete erasure when it moves. Scale transitions ar
 through the real resize handler; physically moving between monitors and native
 IME candidate panels are not covered. The original bitmap fixtures explicitly
 use a test-only 1× override; production always uses AppKit's backing scale.
+
+Add `--bundled-fonts` to the `--hidpi` command to test clean installations
+without importing any local caches. This runs the same 1×/Retina, input,
+resize and new-window font-inheritance checks using the bundled regular and
+monospace faces. It can be combined with `--inline`. `test_fonts.py` separately
+checks serialized glyphs, coverage, proportional versus monospace advances,
+grayscale antialiasing and independently rendered 16/32-pixel masks.
 
 `python3 test_gui.py --ime-native` is a separate, opt-in smoke test requiring
 an unlocked desktop, an enabled Doubao Pinyin input source and Apple ABC.

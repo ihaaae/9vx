@@ -273,15 +273,18 @@ def main(raw=False):
         print("PASS rio/Acme: typing, Put, commands, emulated-button chords, plumber file routing, resize, IME preedit/cancel/commit, idle, close, all guest pages reclaimed")
 
 
-def hidpi(inline=False):
-    """Local fontsrv cache integration; no proprietary glyphs are test fixtures."""
+def hidpi(inline=False, bundled=False):
+    """Exercise bundled defaults or explicitly imported local font caches."""
     ART.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=HERE / ".amp/in") as temporary:
         temp = pathlib.Path(temporary)
         root = temp / "root"
         subprocess.run(["sh", str(HERE / "prepare-root.sh"), str(root)],
                        check=True, stdout=subprocess.DEVNULL)
-        subprocess.run([sys.executable, str(HERE / "fonts/import-plan9port.py"), str(root)], check=True)
+        if bundled:
+            assert not (root / "lib/font/bit/plan9port").exists()
+        else:
+            subprocess.run([sys.executable, str(HERE / "fonts/import-plan9port.py"), str(root)], check=True)
         saved = root / "tmp/retina.txt"
         original = "I think this is way better than 9front.\n好太多了\nChinese: 台灣中文，僅 單。\n"
         profile = (HERE / "profile").read_text().replace(
@@ -305,6 +308,7 @@ def hidpi(inline=False):
         fontcheck.chmod(0o755)
         terminal = root / "arm64/bin/font-terminal"
         terminal.write_text("#!/bin/rc\necho $font >/tmp/inherited-font\n"
+                            "echo $fixed >>/tmp/inherited-font\n"
                             "echo New terminal\necho 台灣中文\nexec rc -i\n")
         terminal.chmod(0o755)
         bridge = root / "tmp/acme-ime"
@@ -324,7 +328,7 @@ def hidpi(inline=False):
                 env["NINEVX_UI_SCALE"] = str(initial)
             if inline:
                 env["NINEVX_ACME_IME"] = str(bridge)
-            label = ("inline-" if inline else "") + ("1x" if initial else "retina")
+            label = ("bundled-" if bundled else "") + ("inline-" if inline else "") + ("1x" if initial else "retina")
             logpath = ART / f"fonts-{label}.log"
             with logpath.open("w") as log:
                 p = subprocess.Popen([str(HERE / ("run-ime-test" if inline else "run-ui-test")),
@@ -352,11 +356,12 @@ def hidpi(inline=False):
                     assert scale == (initial or 2), "Native Retina test requires a 2x display"
                     wait_for(lambda: cmd(state=True) == {"width": 1024*scale, "height": 768*scale})
                     size = "16a" if scale == 1 else "32a"
-                    wait_for(lambda: f"PingFangSC-Regular/{size}/x005900.bit" in logpath.read_text())
-                    assert f"IoskeleyMonoNF/{size}/font" in logpath.read_text()
+                    regular = f"/lib/font/bit/microhei/regular/{size}" if bundled else f"/lib/font/bit/plan9port/PingFangSC-Regular/{size}"
+                    fixed = f"/lib/font/bit/microhei/mono/{size}" if bundled else f"/lib/font/bit/plan9port/IoskeleyMonoNF/{size}"
+                    wait_for(lambda: regular + ("/005900.bit" if bundled else "/x005900.bit") in logpath.read_text())
                     time.sleep(.5)
                     cmd(capture=str(ART / f"fonts-{label}.png"))
-                    click(70, 170)  # Below the document: append at EOF.
+                    click(70, 200 if bundled else 170)  # Below the document: append at EOF.
                     if inline:
                         from PIL import Image
                         caret_image = ART / f"caret-{label}.png"
@@ -432,8 +437,8 @@ def hidpi(inline=False):
                     cmd(scale=scale)
                     wait_for(lambda: cmd(state=True) == {"width": 1024*scale, "height": 768*scale})
                     trigger.touch()
-                    wait_for(lambda: inherited.exists() and inherited.read_text().endswith("\n"))
-                    assert inherited.read_text().strip() == f"/lib/font/bit/plan9port/PingFangSC-Regular/{size}/font", repr(inherited.read_text())
+                    wait_for(lambda: inherited.exists() and len(inherited.read_text().splitlines()) == 2)
+                    assert inherited.read_text().splitlines() == [regular+"/font", fixed+"/font"], repr(inherited.read_text())
                     wait_for(lambda: "/tmp/fresh.txt" in logpath.read_text())
                     time.sleep(1)
                     fresh = ART / f"fonts-{label}-new-windows.png"
@@ -459,12 +464,12 @@ def hidpi(inline=False):
                     if p.poll() is None:
                         cmd(close=True)
                         p.wait(timeout=15)
-            print(f"PASS {label}: cached {size}, pixel geometry, mouse/Putall, Unicode, preedit, backing changes, resize, new Acme/rc font inheritance, shutdown")
+            print(f"PASS {label}: {'bundled' if bundled else 'cached'} {size}, pixel geometry, mouse/Putall, Unicode, preedit, backing changes, resize, new Acme/rc font inheritance, shutdown")
 
 
 if __name__ == "__main__":
     if "--hidpi" in sys.argv:
-        hidpi(inline="--inline" in sys.argv)
+        hidpi(inline="--inline" in sys.argv, bundled="--bundled-fonts" in sys.argv)
         sys.exit(0)
     if "--ime-native" in sys.argv:
         os.environ["NINEVX_UI_NATIVE"] = "1"
