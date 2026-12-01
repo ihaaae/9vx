@@ -1,2 +1,3 @@
-# Font conversion uses Pillow's PCF reader; upgrade with font/GUI validation.
+# Font conversion uses Pillow/FreeType and FontTools; upgrade with font/GUI validation.
 Pillow==13.0.0
+fonttools==4.61.1
