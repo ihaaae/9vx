@@ -534,11 +534,15 @@ keyrune(uint32_t r)
 
 - (void)doCommandBySelector:(SEL)selector
 {
+	/* One key binding can invoke several commands; consume its event once. */
+	NSEvent *event = _inputEvent;
+	_inputEvent = nil;
+
 	if(selector == @selector(cancelOperation:) && [self hasMarkedText])
 		[self cancelComposition];
 	else
 		/* Preserve Plan 9 control keys instead of Cocoa editor bindings. */
-		[self sendText:_inputEvent.characters keys:YES];
+		[self sendText:event.characters keys:YES];
 }
 
 - (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual

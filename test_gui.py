@@ -128,21 +128,31 @@ def main(raw=False):
                 if raw:
                     received = root / "tmp/ime-raw"
                     wait_for(received.exists)
+                    # Cocoa binds Ctrl-O and Option-Up to multiple commands,
+                    # but the guest must receive each original key only once.
+                    for _ in range(2):
+                        cmd(key="\x0f", keycode=31, unmodified="o", modifiers=1 << 18)
+                    cmd(key="\uf700", keycode=126, modifiers=1 << 19)
+                    cmd(key="\uf702", keycode=123)
+                    cmd(commit="|")  # Observe all preceding bytes, not just a prefix.
+                    keyboard = "\x0f\x0f\uf00e\uf011|".encode()
+                    wait_for(lambda: received.read_bytes().endswith(b"|"))
+                    assert received.read_bytes() == keyboard, repr(received.read_bytes())
                     cmd(marked="ㄓㄨㄥ", selection=[0, 3])
                     cmd(marked="中文", selection=[0, 2])
                     cmd(cancel=True)
                     cmd(marked="等待確認", selection=[0, 4])
-                    assert received.read_bytes() == b""
+                    assert received.read_bytes() == keyboard
                     cmd(commit="台灣A𠮷🙂")
                     cmd(marked="保留", selection=[0, 2])
                     cmd(unmark=True)
                     cmd(unmark=True)
                     cmd(commit="!")
-                    wait_for(lambda: received.read_bytes() == "台灣A𠮷🙂保留!".encode())
+                    wait_for(lambda: received.read_bytes() == keyboard + "台灣A𠮷🙂保留!".encode())
                     cmd(close=True)
                     p.wait(timeout=10)
                     assert "pages 16384/16384 free" in logpath.read_text()
-                    print("PASS raw GUI input: no preedit/cancel bytes; Unicode commit and unmark exactly once")
+                    print("PASS raw GUI input: multi-command shortcuts once; no preedit/cancel bytes; Unicode commit and unmark exactly once")
                     return
                 wait_for(lambda: b"/lib/font/bit/wqy14-vga/unicode.font" in logpath.read_bytes())
                 if os.environ.get("NINEVX_UI_NATIVE"):

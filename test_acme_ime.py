@@ -240,9 +240,12 @@ while(){
                     cmd(cancel=True)
                     assert received.read_bytes() == b""
                     cmd(commit="终端")
-                    wait_for(lambda: received.read_bytes() == "终端".encode())
+                    cmd(key="\x0f", keycode=31, unmodified="o", modifiers=1 << 18)
+                    cmd(commit="!")
+                    wait_for(lambda: received.read_bytes().endswith(b"!"))
+                    assert received.read_bytes() == "终端\x0f!".encode(), repr(received.read_bytes())
                     assert body(wid) == expected
-                    print("PASS overlapping rio terminal rejects Acme routing; zero preedit bytes; exact committed UTF-8")
+                    print("PASS overlapping rio terminal rejects Acme routing; zero preedit bytes; exact committed UTF-8 and shortcut")
                     cmd(marked="shutdown pending", selection=[0, 8])
                 cmd(close=True)
                 assert process.wait(timeout=15) == 0
